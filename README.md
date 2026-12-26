@@ -1,6 +1,6 @@
 # Panread · 百度网盘 CLI
 
-**v0.2.0-alpha.2 预览版**　[只读稳定版 v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [English](README.en.md) · [安全说明](SECURITY.md) · [MIT](LICENSE)
+**v0.2.0-alpha.3 预览版**　[只读稳定版 v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [English](README.en.md) · [安全说明](SECURITY.md) · [MIT](LICENSE)
 
 让你或有终端权限的 AI 从百度网盘找资料、看正文、下载文件。这一版可以接收别人发来的分享消息，也可以在你指定的目录里管理文件。所有查询和操作结果都支持 JSON。工具不内置模型。
 
@@ -17,7 +17,7 @@
 
 需要 macOS 或 Linux、Python 3.9 或以上版本。请优先使用仍受支持的 Python。Panread 自身只使用标准库。分享命令还需要百度官方 CLI。
 
-**单文件版**　将 [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.2/panread.pyz) 和 [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.2/SHA256SUMS) 保存到同一个空目录，和已有的稳定版分开放。
+**单文件版**　将 [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.3/panread.pyz) 和 [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.3/SHA256SUMS) 保存到同一个空目录，和已有的稳定版分开放。
 
 ```sh
 shasum -a 256 -c SHA256SUMS
@@ -25,12 +25,12 @@ python3 panread.pyz --version
 python3 panread.pyz --help
 ```
 
-Linux 也可以用 `sha256sum -c SHA256SUMS`。预览版的 Python 版本号显示为 `0.2.0a2`。下文以单文件为例。
+Linux 也可以用 `sha256sum -c SHA256SUMS`。预览版的 Python 版本号显示为 `0.2.0a3`。下文以单文件为例。
 
 **源码版**　检出预览标签，在项目根目录用 `python3 -m panread` 替代下文的 `python3 panread.pyz`。需要 `panread` 短命令时，可在虚拟环境中运行 `python3 -m pip install .`。
 
 ```sh
-git clone --branch v0.2.0-alpha.2 --depth 1 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+git clone --branch v0.2.0-alpha.3 --depth 1 https://github.com/zongmoseu/baidu-netdisk-readonly.git
 cd baidu-netdisk-readonly
 python3 -m panread --help
 ```
@@ -62,14 +62,21 @@ python3 panread.pyz share status --check-network --json
 | `direct` | 本次直接连接。`source=bypass` 表示命中了免代理规则 |
 | `env` | 把代理地址交给 bdpan 的环境变量。部分版本的网盘接口可能忽略这些变量 |
 | `proxychains` | 通过外部 `proxychains4` 启动 bdpan，兼容忽略环境变量的连接。代理程序自身不会再次经由同一个代理转发 |
+| `graftcp` | 仅限 Linux，需显式启用。通过外部 `graftcp` 转发 bdpan 的 TCP 连接，适用于静态链接的程序 |
 
 **默认使用已有配置。** 依次检查命令行 `--proxy`、`PANREAD_PROXY`、环境中的 `HTTPS_PROXY`、`ALL_PROXY`、`SOCKS_PROXY`、`HTTP_PROXY`，最后读取 Python 可用的系统代理（包括 macOS）。支持小写变量。未配置时直连。程序不会扫描端口，不会修改系统代理。
 
-如果系统代理已开启，但 `env` 模式下网盘接口仍然断开，可以安装 [proxychains-ng](https://github.com/rofl0r/proxychains-ng)。macOS 可用 [Homebrew](https://formulae.brew.sh/formula/proxychains-ng) 执行 `brew install proxychains-ng`，Debian 可安装 [proxychains4](https://packages.debian.org/stable/proxychains4)。确认程序来自可信来源后，再运行上面的联网检查。
+**macOS**　如果 `env` 模式下网盘接口仍然断开，可通过 [Homebrew](https://formulae.brew.sh/formula/proxychains-ng) 安装 [proxychains-ng](https://github.com/rofl0r/proxychains-ng)，命令为 `brew install proxychains-ng`。自动模式会在可信的 `PATH` 中查找 `proxychains4`。
+
+**Linux**　自动模式默认使用 `env`。百度官方 bdpan 3.9.0 的 Linux ARM64、x86-64 包均为静态链接，常规 `proxychains4` 无法替它们转发忽略环境变量的连接。如果联网检查失败，可从 [graftcp 官方发布页](https://github.com/hmgle/graftcp/releases) 获取适配系统的程序，核对校验和后使用 `--proxy-mode graftcp`。实测版本为 v0.12.0。该工具会跟踪它启动的子进程，需明确选择。若系统限制跟踪，请保留安全设置。
 
 ```sh
 # 只使用代理环境变量
 python3 panread.pyz share status --proxy-mode env --check-network --json
+
+# Linux 使用已配置的代理。后续命令也需选择同一模式
+python3 panread.pyz share status --proxy-mode graftcp --check-network --json
+python3 panread.pyz share list --proxy-mode graftcp --json
 
 # 指定兼容模式。下列地址和端口只是示例，请按实际设置替换
 python3 panread.pyz share status --proxy socks5://127.0.0.1:1080 --proxy-mode proxychains --check-network --json
@@ -82,9 +89,10 @@ unset PANREAD_PROXY PANREAD_PROXY_MODE
 ```
 
 - `share status`、`list`、`download`、`resume` 都接受 `--proxy` 和 `--proxy-mode`，参数放在具体子命令后。可用 `--proxy direct` 指定直连。目录登录、个人网盘读写和系统其他程序不受这些参数影响。
-- `--proxy-mode auto` 默认在地址兼容时查找 `PATH` 中可信的 `proxychains4`，也可将 `PANREAD_PROXYCHAINS` 设为它的绝对路径。未安装时使用 `env`。显式要求 `proxychains` 而条件不满足时会报错，不会自动改为直连。
+- `PANREAD_PROXY_MODE` 可固定后续命令使用的模式。`PANREAD_PROXYCHAINS` 指定 `proxychains4` 的绝对路径，自动模式会优先使用它。`PANREAD_GRAFTCP` 只指定程序的绝对路径，仍需显式选择 `graftcp` 模式。指定的工具不可用时会报错。
 - 兼容模式支持无需认证的 HTTP CONNECT 和 SOCKS5 代理，地址使用 IPv4 或 `localhost`。代理域名、IPv6、HTTPS 代理或带认证的代理请用 `env`。不要把口令放在参数里。对百度接口生效的 `NO_PROXY` 或系统例外会阻止整进程代理。此时自动模式直连，显式指定冲突的代理会报错。
-- 静态链接的程序、直接发起系统调用的程序或受系统保护的程序可能不支持 `proxychains4`。请检查 `--check-network` 的结果。Linux 的代理握手测试使用本地测试进程，尚未在 Linux 上验证真实 bdpan 账号。
+- `graftcp` 模式保留本机 DNS 解析，只转发 TCP，向代理提交 IP 和端口。Panread 为工具指定单一代理，禁用其自动直连回退。代理需支持按 IP 连接。受保护的程序可能不允许外部工具接管连接。
+- 验证范围包括 macOS 真实账号下载，以及隔离 Linux ARM64 中官方 bdpan 3.9.0 的更新检查请求到达本地 HTTP 和 SOCKS5 测试代理。Linux 尚未进行真实账号下载验证。
 - 若之前已提交转存，修复网络后请用原 `resume_id` 继续。网络失败时不会自动更换代理或重发转存请求。
 
 ### 选文件并预览
@@ -190,7 +198,7 @@ python3 -m unittest discover -s tests -v
 python3 scripts/build_zipapp.py
 ```
 
-默认跳过三项依赖外部工具的测试。安装可信的 `proxychains4` 后，可用 `PANREAD_TEST_PROXYCHAINS="$(command -v proxychains4)" python3 -m unittest discover -s tests -v` 验证 HTTP CONNECT、SOCKS5 和原生代理客户端。测试代理只监听本机，不连接外部目的地。
+默认跳过五项依赖外部工具的测试。将 `PANREAD_TEST_PROXYCHAINS` 设为可信 `proxychains4` 的绝对路径，可启用三项代理测试。仅有回环网卡的隔离 Linux 环境中，也可将 `PANREAD_TEST_GRAFTCP` 设为可信 `graftcp` 的绝对路径，另启用两项测试。测试代理只监听本机，不连接外部目的地。
 
 构建只打包指定源文件和许可证，输出 `dist/panread.pyz`、`dist/SHA256SUMS`。测试使用合成文件、临时主目录、模拟进程和本机回环地址，无需网盘账号。请勿提交真实文件、凭据、分享地址或网盘清单。
 

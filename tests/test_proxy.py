@@ -172,7 +172,8 @@ class Configuration(unittest.TestCase):
                 proxy.resolve(mode="proxychains")
             p = self.tmp / "proxychains4"
             p.symlink_to(self.helper)
-            self.assertEqual(proxy.resolve().mode, "proxychains")
+            with patch.object(sys, "platform", "darwin"):
+                self.assertEqual(proxy.resolve().mode, "proxychains")
             self.assertEqual(proxy.resolve(mode="env").mode, "env")
             with patch.dict(os.environ, PANREAD_PROXY_MODE="env"):
                 self.assertEqual(proxy.resolve().mode, "env")
@@ -190,6 +191,63 @@ class Configuration(unittest.TestCase):
             proxy.resolve("direct", "proxychains")
         with self.assertRaises(Error):
             proxy.resolve("auto", "proxychains")
+
+    def test_linux_requires_explicit_graftcp_mode(self):
+        (self.tmp / "graftcp").symlink_to(self.helper)
+        (self.tmp / "proxychains4").symlink_to(self.helper)
+        with patch.object(sys, "platform", "linux"), patch.dict(os.environ, HTTPS_PROXY=HTTP):
+            self.assertEqual(proxy.resolve().mode, "env")
+            self.assertEqual(proxy.resolve(mode="graftcp").helper, str(self.helper))
+            with patch.dict(os.environ, PANREAD_GRAFTCP=str(self.helper)):
+                self.assertEqual(proxy.resolve().mode, "env")
+                with patch.dict(os.environ, PANREAD_PROXY_MODE="graftcp"):
+                    self.assertEqual(proxy.resolve().mode, "graftcp")
+                    self.assertEqual(proxy.resolve(mode="env").mode, "env")
+                    self.assertEqual(proxy.resolve(mode="proxychains").mode, "proxychains")
+                    self.assertEqual(proxy.resolve(mode="auto").mode, "env")
+
+    def test_invalid_graftcp_never_falls_back(self):
+        with patch.object(sys, "platform", "darwin"), self.assertRaisesRegex(Error, "Linux"):
+            proxy.resolve(HTTP, "graftcp")
+        with patch.object(sys, "platform", "linux"):
+            with self.assertRaisesRegex(Error, "graftcp"):
+                proxy.resolve(HTTP, "graftcp")
+            with patch.dict(os.environ, PANREAD_GRAFTCP="./helper"), self.assertRaises(Error):
+                proxy.resolve(HTTP, "graftcp")
+            with patch.dict(os.environ, PANREAD_GRAFTCP=str(self.helper)):
+                for value in ("auto", "direct", "https://localhost:3111", "http://[::1]:3112"):
+                    with self.subTest(value=value), self.assertRaises(Error):
+                        proxy.resolve(value, "graftcp")
+                with patch.dict(os.environ, NO_PROXY="baidu.com"), self.assertRaises(Error):
+                    proxy.resolve(HTTP, "graftcp")
+
+    def test_graftcp_uses_one_upstream_and_no_native_proxy(self):
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.dict(os.environ, PANREAD_GRAFTCP=str(self.helper), HTTPS_PROXY=HTTP),
+        ):
+            for url, kind in ((HTTP, "http_proxy"), (SOCKS, "socks5")):
+                route = proxy.resolve(url, "graftcp")
+                cmd = ["/fixture/bdpan", "version", "--json"]
+                with route.invocation(cmd) as (argv, opts):
+                    self.assertEqual(argv[:2], [str(self.helper), "--config"])
+                    self.assertEqual(
+                        argv[3:], ["--disable-udp", "--disable-dns", "--ignore-local", "--", *cmd]
+                    )
+                    conf = Path(argv[2])
+                    self.assertEqual(conf.parent, Path(opts["cwd"]))
+                    self.assertEqual(conf.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(conf.parent.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(
+                        conf.read_text(),
+                        f"select_proxy_mode = only_{kind}\n{kind} = 127.0.0.1:{route.endpoint.port}\n",
+                    )
+                    self.assertFalse(
+                        proxy.PROXY_KEYS.intersection(k.lower() for k in opts["env"])
+                    )
+                    self.assertEqual(opts["env"]["NO_PROXY"], "*")
+                    self.assertNotIn("127.0.0.1", repr(argv) + repr(route.public()))
+                self.assertFalse(conf.parent.exists())
 
     def test_private_compatibility_config_removed_on_error(self):
         cmd = ["/fixture/cli", "ls", "/example with spaces"]
@@ -272,10 +330,15 @@ class Diagnostics(unittest.TestCase):
             self.assertNotIn(word, output.getvalue())
 
     def test_ambiguous_transfer_errors_are_never_replayed(self):
-        for mode, hint in (("direct", "直连"), ("env", "环境"), ("proxychains", "兼容")):
+        for mode, hint in (
+            ("direct", "直连"),
+            ("env", "环境"),
+            ("proxychains", "兼容"),
+            ("graftcp", "graftcp"),
+        ):
             endpoint = proxy.parse_endpoint(HTTP) if mode != "direct" else None
             route = proxy.Route(
-                mode, "option", endpoint, sys.executable if mode == "proxychains" else None
+                mode, "option", endpoint, sys.executable if mode in proxy.HELPERS else None
             )
             error = json.dumps({"code": 1, "error": "untrusted-link EOF"})
             result = subprocess.CompletedProcess([], 0, stdout=error)
@@ -287,6 +350,18 @@ class Diagnostics(unittest.TestCase):
                 bdpan.Bdpan(route)._run("transfer", "select")
             self.assertNotIn("untrusted-link", str(problem.exception))
             call.assert_called_once()
+
+    def test_graftcp_failure_is_sanitized_and_not_replayed(self):
+        route = proxy.Route("graftcp", "option", proxy.parse_endpoint(HTTP), sys.executable)
+        result = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"untrusted-link")
+        with (
+            patch.dict(os.environ, PANREAD_BDPAN=sys.executable),
+            patch.object(subprocess, "run", return_value=result) as call,
+            self.assertRaisesRegex(Error, "graftcp") as problem,
+        ):
+            bdpan.Bdpan(route)._run("transfer", "select")
+        self.assertNotIn("untrusted-link", str(problem.exception))
+        call.assert_called_once()
 
     def test_connection_and_auth_failures_are_distinct_and_redacted(self):
         details = [

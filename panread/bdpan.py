@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -208,13 +209,20 @@ class Bdpan:
             raise Error(
                 "bdpan 或代理工具启动失败，结果未知。请检查可执行文件和代理配置。"
             ) from None
+        if self.route.mode == "graftcp" and result.returncode and not result.stdout.strip():
+            raise Error(
+                "graftcp 未返回 bdpan 结果。请检查工具版本及系统限制，勿关闭保护或重复转存。"
+            )
         try:
             return decode(result)
         except NetworkFailure as exc:
             hint = {
-                "env": "若代理环境变量未生效，请检查代理端口，或安装 proxychains4 并使用 --proxy-mode proxychains。",
+                "env": "若代理环境变量未生效，请检查代理端口，或在 Linux 上安装可信的 graftcp 并使用 --proxy-mode graftcp。"
+                if sys.platform == "linux"
+                else "若代理环境变量未生效，请检查代理端口，或安装 proxychains4 并使用 --proxy-mode proxychains。",
                 "direct": "当前为直连，请检查网络、代理设置与 NO_PROXY。",
                 "proxychains": "请核对代理协议、监听端口和 proxychains4 与当前 bdpan 的兼容性。",
+                "graftcp": "请检查本地 DNS、代理端口、graftcp 版本与系统限制。勿关闭系统保护。",
             }[self.route.mode]
             raise NetworkFailure(
                 str(exc) + hint + "可用 share status --check-network 复查。"

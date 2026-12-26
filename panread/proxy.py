@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -14,7 +15,11 @@ from urllib.parse import urlsplit
 
 from .core import Error
 
-MODES = ("auto", "env", "proxychains")
+HELPERS = {
+    "proxychains": ("proxychains4", "PANREAD_PROXYCHAINS"),
+    "graftcp": ("graftcp", "PANREAD_GRAFTCP"),
+}
+MODES = ("auto", "env", *HELPERS)
 PROXY_KEYS = {"http_proxy", "https_proxy", "all_proxy", "socks_proxy"}
 TARGETS = ("pan.baidu.com", "d.pcs.baidu.com")
 INVALID = "代理格式无效。请指定 http://主机:端口、socks5://主机:端口、auto 或 direct。"
@@ -125,10 +130,11 @@ def bypass():
     return False
 
 
-def helper_path():
+def helper_path(mode):
     # Never use a relative PATH entry or search the current directory for a helper.
-    explicit = os.environ.get("PANREAD_PROXYCHAINS")
-    path = explicit or shutil.which("proxychains4")
+    binary, setting = HELPERS[mode]
+    explicit = os.environ.get(setting)
+    path = explicit or shutil.which(binary)
     if not path:
         return None
     if os.path.isabs(path):
@@ -148,7 +154,7 @@ def helper_path():
         except (OSError, RuntimeError):
             pass
     if explicit:
-        raise Error("PANREAD_PROXYCHAINS 必须指向可信、可执行的 proxychains4 绝对路径。")
+        raise Error(f"{setting} 必须指向可信、可执行的 {binary} 绝对路径。")
     return None
 
 
@@ -170,16 +176,18 @@ class Route:
     def invocation(self, command):
         """Keep proxy settings private to this child. No shell or global config."""
         env = {k: v for k, v in os.environ.items() if k.lower() not in PROXY_KEYS}
-        if self.mode == "direct":
+        p = self.endpoint
+        if self.mode in ("direct", "graftcp"):
+            # graftcp handles TCP itself. Native proxy settings would send
+            # the process to the proxy a second time, especially on a LAN.
             env["NO_PROXY"] = env["no_proxy"] = "*"
         else:
             # Native Go transports that understand the environment still get
             # the selected proxy. Exempt the proxy itself from the helper below.
-            p = self.endpoint
             url = f"{p.scheme}://{p.address}:{p.port}" if self.helper else p.url
             for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
                 env[name] = env[name.lower()] = url
-        if self.mode != "proxychains":
+        if self.mode not in HELPERS:
             yield command, {"env": env}
             return
         # A clean working directory prevents loading a library/config from a
@@ -190,29 +198,44 @@ class Route:
         with tempfile.TemporaryDirectory(prefix="panread-proxy-") as tmp:
             folder = Path(tmp).resolve()
             conf = folder / "route.conf"
-            data = (
-                "strict_chain\nproxy_dns\ntcp_read_time_out 30000\n"
-                "tcp_connect_time_out 12000\nlocalnet 127.0.0.0/255.0.0.0\n"
-                f"localnet {p.address}/255.255.255.255\n"
-                f"[ProxyList]\n{p.scheme} {p.address} {p.port}\n"
-            )
+            if self.mode == "graftcp":
+                # Pin a single upstream. The helper's own default mode can
+                # fall back to a direct connection if an upstream is down.
+                kind = "http_proxy" if p.scheme == "http" else "socks5"
+                data = f"select_proxy_mode = only_{kind}\n{kind} = {p.address}:{p.port}\n"
+                flags = [
+                    "--config",
+                    str(conf),
+                    "--disable-udp",
+                    "--disable-dns",
+                    "--ignore-local",
+                    "--",
+                ]
+            else:
+                data = (
+                    "strict_chain\nproxy_dns\ntcp_read_time_out 30000\n"
+                    "tcp_connect_time_out 12000\nlocalnet 127.0.0.0/255.0.0.0\n"
+                    f"localnet {p.address}/255.255.255.255\n"
+                    f"[ProxyList]\n{p.scheme} {p.address} {p.port}\n"
+                )
+                flags = ["-q", "-f", str(conf)]
             with conf.open("x", encoding="ascii") as f:
                 os.fchmod(f.fileno(), 0o600)
                 f.write(data)
-            yield [self.helper, "-q", "-f", str(conf), *command], {"env": env, "cwd": str(folder)}
+            yield [self.helper, *flags, *command], {"env": env, "cwd": str(folder)}
 
 
 def resolve(proxy=None, mode=None):
     """Command flags override Panread settings, then conventional proxy settings."""
     mode = mode or os.environ.get("PANREAD_PROXY_MODE", "auto")
     if mode not in MODES:
-        raise Error("PANREAD_PROXY_MODE 需要是 auto、env 或 proxychains。")
+        raise Error("PANREAD_PROXY_MODE 需要是 auto、env、proxychains 或 graftcp。")
     source = "option" if proxy is not None else "panread"
     if proxy is None:
         proxy = os.environ.get("PANREAD_PROXY", "auto")
     if proxy == "direct":
-        if mode == "proxychains":
-            raise Error("直连和强制 proxychains 模式不能同时使用。")
+        if mode in HELPERS:
+            raise Error(f"直连和强制 {mode} 模式不能同时使用。")
         return Route("direct", source)
     inherited = proxy == "auto"
     if inherited:
@@ -220,7 +243,7 @@ def resolve(proxy=None, mode=None):
         if proxy and bypass():
             proxy, source = None, "bypass"
         if not proxy:
-            if mode == "proxychains":
+            if mode in HELPERS:
                 raise Error("没有可用的代理或目标命中了免代理规则。请检查代理和 NO_PROXY。")
             return Route("direct", source)
     elif bypass():
@@ -228,20 +251,25 @@ def resolve(proxy=None, mode=None):
             "百度网盘命中了免代理规则。请核对 NO_PROXY 和系统例外，或选择 --proxy direct。"
         )
     endpoint = parse_endpoint(proxy, inherited=inherited)
-    forced = mode == "proxychains" or (
-        mode == "auto" and bool(os.environ.get("PANREAD_PROXYCHAINS"))
-    )
-    if mode != "env":
-        if endpoint.compatible:
-            helper = helper_path()
+    # The official Linux builds of bdpan 3.9.0 are static. Do not suggest
+    # that a preloader on PATH can handle them. Tracing is always opt-in.
+    if mode == "auto":
+        if os.environ.get("PANREAD_PROXYCHAINS"):
+            mode = "proxychains"
+        elif sys.platform == "darwin" and endpoint.compatible:
+            helper = helper_path("proxychains")
             if helper:
                 return Route("proxychains", source, endpoint, helper)
-            if forced:
-                raise Error(
-                    "找不到可信的 proxychains4。请安装 proxychains-ng 或设置 PANREAD_PROXYCHAINS 绝对路径。"
-                )
-        elif forced:
-            raise Error(
-                "proxychains 模式支持无需认证的 HTTP 或 SOCKS5 代理，地址须为 IPv4 或 localhost。"
-            )
-    return Route("env", source, endpoint)
+    if mode not in HELPERS:
+        return Route("env", source, endpoint)
+    if mode == "graftcp" and sys.platform != "linux":
+        raise Error("graftcp 仅支持 Linux。请使用 env 或 proxychains。")
+    if not endpoint.compatible:
+        raise Error(
+            f"{mode} 模式支持无需认证的 HTTP 或 SOCKS5 代理，地址须为 IPv4 或 localhost。"
+        )
+    helper = helper_path(mode)
+    if not helper:
+        binary, setting = HELPERS[mode]
+        raise Error(f"找不到可信的 {binary}。请检查 PATH，或设置 {setting} 绝对路径。")
+    return Route(mode, source, endpoint, helper)

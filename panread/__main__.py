@@ -118,7 +118,7 @@ def parser():
         command.add_argument(
             "--proxy-mode",
             choices=proxy.MODES,
-            help="auto 自动选择，env 使用环境变量，proxychains 使用外部 proxychains4",
+            help="auto 自动选择，env 使用环境变量，proxychains 使用 proxychains4，graftcp 仅限 Linux 并需显式启用",
         )
         commands.append(command)
     for name, label in [
