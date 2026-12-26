@@ -1,14 +1,18 @@
 # Panread · Baidu Netdisk CLI
 
-**Preview v0.2.0-alpha.4 · Windows, macOS and Linux** · [Read-only stable v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [中文文档](README.md) · [Security](SECURITY.md) · [MIT](LICENSE)
+**v0.2.0 · Windows, macOS and Linux** · [Release](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.2.0) · [Test report](VERIFICATION.md) · [中文文档](README.md) · [Security](SECURITY.md) · [MIT](LICENSE)
 
-Search a selected directory, preview text, download originals, or work with a Baidu share. File management is opt-in. On Windows we transferred a public sample with a live account, interrupted the download, resumed it and compared both files byte for byte with the publisher's originals. On macOS we downloaded an existing public sample through HTTP and SOCKS5 proxies. Live Linux downloads remain unverified. Directory management writes have only been tested offline. Start with disposable data.
+Search a selected directory, preview text, download originals or paste a Baidu share message. Folder access is read-only by default. File management requires explicit authorization. Deletion requires a separate confirmation.
 
-**The Windows interrupt fix is unreleased.** In the published `v0.2.0-alpha.4`, pressing Ctrl+C while `bdpan.exe` starts can leave a temporary `.panread-…` file under `--out`. This branch waits for the child to exit before removing the temporary directory. To test the fix, run `py -3 -m panread` or `py -3 scripts/build_zipapp.py` from this branch's source directory. The preview download below still contains the original code.
+> **Testing**　On Windows 11 the live test transferred a public share, interrupted the download and resumed it. Both files matched the publisher's originals byte for byte. On macOS we downloaded an existing public sample through HTTP and SOCKS5 proxies. Linux downloads with a live account remain unverified. Directory management writes have only been tested offline. [Test report](VERIFICATION.md)
 
-## Download the preview
+**Upgrading**　Version 0.2.0 fixes a Windows issue where pressing Ctrl+C during `bdpan.exe` startup could leave temporary files in the output folder. Panread now waits for the child to exit before cleanup. Resume with the original ID and `--out` folder to avoid submitting a second transfer. Check any leftovers from alpha.4 individually.
 
-Download [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.4/panread.pyz) and [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.4/SHA256SUMS) into a new folder. The same file runs on all three platforms. Verify it from that folder before use. The expected version is `panread 0.2.0a4`. The `main` branch and GitHub Latest still point to the read-only stable version.
+[Read-only v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) remains available. Upgrading preserves existing read-only folder sessions. Share commands use a separate bdpan login.
+
+## Download v0.2.0
+
+Download [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0/panread.pyz) and [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0/SHA256SUMS) into a new folder. The same file runs on all three platforms. Verify it from that folder before use. The expected version is `panread 0.2.0`.
 
 Use Python 3.9 or later on Windows, macOS or Linux. Prefer a supported Python version. The application uses the standard library. Only share commands require Baidu's CLI.
 
@@ -28,7 +32,7 @@ py -3 .\panread.pyz --help
 In the examples below, replace `python3 panread.pyz` with `py -3 .\panread.pyz` in PowerShell. To install a `panread.exe` entry point in a virtual environment, use the source checkout instead.
 
 ```powershell
-git clone --single-branch --branch v0.2.0-alpha.4 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+git clone --single-branch --branch v0.2.0 https://github.com/zongmoseu/baidu-netdisk-readonly.git
 Set-Location baidu-netdisk-readonly
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
@@ -61,7 +65,7 @@ shasum -a 256 -c SHA256SUMS && python3 panread.pyz --version
 On Linux you can also verify with `sha256sum -c SHA256SUMS`. To build from source, run the following commands.
 
 ```sh
-git clone --single-branch --branch v0.2.0-alpha.4 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+git clone --single-branch --branch v0.2.0 https://github.com/zongmoseu/baidu-netdisk-readonly.git
 cd baidu-netdisk-readonly
 python3 -m panread --help
 python3 scripts/build_zipapp.py

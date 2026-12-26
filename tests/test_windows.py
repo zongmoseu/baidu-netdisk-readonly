@@ -357,6 +357,74 @@ class WindowsInputs(unittest.TestCase):
             child.assert_not_called()
 
 
+class InterruptLifecycle(unittest.TestCase):
+    """Exercise the Windows signal policy with a real local child on every platform."""
+
+    def setUp(self):
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
+        self.command = [sys.executable, "-I", "-S", "-c", "import time; time.sleep(20)"]
+
+    def test_launch_interrupt_and_second_interrupt_wait_for_exit(self):
+        popen = subprocess.Popen
+        events = []
+        children = []
+
+        def stop(process, kill):
+            if process.poll() is None:
+                kill()
+                process.wait(timeout=5)
+
+        def launch(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            children.append(process)
+            kill = process.kill
+            self.addCleanup(stop, process, kill)
+
+            def kill_with_interrupt():
+                # A second console event arrives after cancellation has started.
+                events.append("kill")
+                signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+                kill()
+
+            process.kill = kill_with_interrupt
+            events.append("launch")
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return process
+
+        with (
+            patch.object(local, "WINDOWS", True),
+            patch.object(subprocess, "Popen", side_effect=launch),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            bdpan._run_process(self.command, timeout=5)
+        self.assertEqual(events, ["launch", "kill"])
+        self.assertIsNotNone(children[0].returncode)
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_timeout_and_spawn_error_restore_handler(self):
+        with patch.object(local, "WINDOWS", True):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                bdpan._run_process(self.command, timeout=0.05)
+            self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+            with (
+                patch.object(subprocess, "Popen", side_effect=OSError),
+                self.assertRaises(OSError),
+            ):
+                bdpan._run_process(self.command, timeout=5)
+            self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_custom_sigint_policy_is_preserved(self):
+        def handler(signum, frame):
+            pass
+
+        signal.signal(signal.SIGINT, handler)
+        with patch.object(local, "WINDOWS", True), patch.object(subprocess, "run") as run:
+            bdpan._run_process(self.command, timeout=3)
+        run.assert_called_once_with(self.command, timeout=3, check=False)
+        self.assertIs(signal.getsignal(signal.SIGINT), handler)
+
+
 @unittest.skipUnless(WINDOWS, "native Windows")
 class NativeDiagnostics(unittest.TestCase):
     def test_interrupt_during_launch_stops_child_before_temp_cleanup(self):

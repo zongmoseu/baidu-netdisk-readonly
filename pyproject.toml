@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "baidu-netdisk-readonly"
-version = "0.2.0a4"
+version = "0.2.0"
 description = "Baidu Netdisk CLI with scoped reads, share downloads and opt-in file management"
 readme = "README.md"
 requires-python = ">=3.9"

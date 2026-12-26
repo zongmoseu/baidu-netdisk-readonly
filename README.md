@@ -1,8 +1,8 @@
 # Panread · 百度网盘 CLI
 
-**v0.2.0-alpha.4 预览版 · Windows、macOS、Linux**　[只读稳定版 v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [English](README.en.md) · [安全说明](SECURITY.md) · [MIT](LICENSE)
+**v0.2.0 正式版 · Windows、macOS、Linux**　[下载](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.2.0) · [实测记录](VERIFICATION.md) · [English](README.en.md) · [安全说明](SECURITY.md) · [MIT](LICENSE)
 
-让你或有终端权限的 AI 从百度网盘找资料、看正文、下载文件。这一版可以接收别人发来的分享消息，也可以在你指定的目录里管理文件。所有查询和操作结果都支持 JSON。工具不内置模型。
+用命令行或有终端权限的 AI 搜索百度网盘、预览正文、下载原件，也可以直接粘贴一条分享消息。Panread 默认只读。管理个人网盘文件需要单独授权，删除还需本人确认。查询和操作结果支持 JSON。工具不内置模型。
 
 | 你想做什么 | 从哪里开始 | 对网盘的影响 |
 | --- | --- | --- |
@@ -11,13 +11,15 @@
 | 把分享文件下载到电脑 | `share download` | 先预览。执行时会先转存，网盘中会保留一份副本 |
 | 新建、复制、移动、改名、上传、删除 | `login --root '/测试区' --allow-write` | 需要重新授权、逐次预览。删除时还要单独确认 |
 
-> 已在 Windows 上用真实账号转存公开样例，中断后恢复并与发布方原件逐字节核对。macOS 经 HTTP 和 SOCKS5 代理从已有网盘副本下载公开样例，核对大小、MD5 和 SHA-256。Linux 尚未用真实账号下载。目录管理写入只做过离线测试。请先用可丢弃的数据试用。
+> **实测范围**　Windows 11 上用真实账号转存并下载了两个文件，中断恢复后均与发布方原件逐字节一致。macOS 通过 HTTP 和 SOCKS5 下载了已有的公开样例副本。Linux 通过了离线测试，尚未用真实账号下载。个人目录的管理写入只做过离线测试。[查看实测记录](VERIFICATION.md)
 
-**Windows 中断修复尚未发布。** 在 `bdpan.exe` 启动的瞬间按 Ctrl+C，已发布的 `v0.2.0-alpha.4` 可能在 `--out` 下留下一个 `.panread-…` 临时文件。本分支会先等待子进程退出，再清理临时目录。要验证修复，请在本分支源码目录运行 `py -3 -m panread` 或 `py -3 scripts/build_zipapp.py`。下方预览包仍是原版。
+**从旧版升级**　`v0.2.0` 修复了 Windows 上在 `bdpan.exe` 启动时按 Ctrl+C 可能留下临时文件的问题。现在会等待子进程退出，再清理临时目录。下载中断后，用原编号和原 `--out` 运行 `share resume`，避免重复转存。[旧版残留文件处理](SECURITY.md)
 
-## 下载预览版
+[只读版 v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) 仍可下载。升级后，原有目录登录继续保持只读。分享功能使用官方 bdpan 的独立登录。
 
-三个系统使用同一份 [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.4/panread.pyz)。把它和 [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.4/SHA256SUMS) 下载到同一个新目录，进入该目录后按下方命令校验。版本应显示 `panread 0.2.0a4`。仓库 `main` 和 GitHub 的 Latest 仍指向只读稳定版。
+## 下载正式版
+
+三个系统使用同一份 [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0/panread.pyz)。把它和 [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0/SHA256SUMS) 下载到同一个新目录，进入该目录后按下方命令校验。版本应显示 `panread 0.2.0`。
 
 Panread 可在 Windows、macOS 和 Linux 上使用 Python 3.9 或更新版本运行，建议使用仍受支持的 Python。运行时只需标准库。只有分享功能需要另装官方 bdpan。
 
@@ -37,7 +39,7 @@ py -3 .\panread.pyz --help
 下文的 `python3 panread.pyz` 在 PowerShell 中换成 `py -3 .\panread.pyz`。如果需要虚拟环境里的 `panread.exe`，也可以选择从源码安装。
 
 ```powershell
-git clone --single-branch --branch v0.2.0-alpha.4 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+git clone --single-branch --branch v0.2.0 https://github.com/zongmoseu/baidu-netdisk-readonly.git
 Set-Location baidu-netdisk-readonly
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
@@ -70,7 +72,7 @@ shasum -a 256 -c SHA256SUMS && python3 panread.pyz --version
 Linux 也可用 `sha256sum -c SHA256SUMS` 校验。如需从源码构建，可执行以下命令。
 
 ```sh
-git clone --single-branch --branch v0.2.0-alpha.4 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+git clone --single-branch --branch v0.2.0 https://github.com/zongmoseu/baidu-netdisk-readonly.git
 cd baidu-netdisk-readonly
 python3 -m panread --help
 python3 scripts/build_zipapp.py
