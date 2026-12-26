@@ -2,7 +2,9 @@
 
 **Preview v0.2.0-alpha.4 · Windows, macOS and Linux** · [Read-only stable v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [中文文档](README.md) · [Security](SECURITY.md) · [MIT](LICENSE)
 
-Search a selected directory, preview text, download originals, or work with a Baidu share. File management is opt-in. We downloaded an existing public sample on macOS through HTTP and SOCKS5 proxies. Windows and Linux were tested with local proxies and synthetic downloads. Live downloads on both remain unverified. Directory management writes have only been tested offline. Start with disposable data.
+Search a selected directory, preview text, download originals, or work with a Baidu share. File management is opt-in. On Windows we transferred a public sample with a live account, interrupted the download, resumed it and compared both files byte for byte with the publisher's originals. On macOS we downloaded an existing public sample through HTTP and SOCKS5 proxies. Live Linux downloads remain unverified. Directory management writes have only been tested offline. Start with disposable data.
+
+**The Windows interrupt fix is unreleased.** In the published `v0.2.0-alpha.4`, pressing Ctrl+C while `bdpan.exe` starts can leave a temporary `.panread-…` file under `--out`. This branch waits for the child to exit before removing the temporary directory. To test the fix, run `py -3 -m panread` or `py -3 scripts/build_zipapp.py` from this branch's source directory. The preview download below still contains the original code.
 
 ## Download the preview
 
@@ -48,7 +50,7 @@ py -3 .\panread.pyz share download --pick 'Notes.pdf' --out '.\My Downloads' --j
 - This stops at the preview. Only after reviewing the account, disk space and cloud copy should you repeat the download command with `--apply PLAN_ID`. After submission, use `py -3 .\panread.pyz share resume RESUME_ID --out '.\My Downloads' --json`. Only one process can resume a task at a time.
 - Keep Netdisk paths slash-separated. Local paths can contain drive letters, backslashes, spaces and Unicode. Choose a regular local NTFS folder. Panread rejects UNC paths, mapped network drives, device paths, reparse points including junctions, alternate data streams and reserved Windows names. Narrow the selection if a name is unsupported.
 - Redirected output uses UTF-8. Paste a share at the hidden prompt or pipe it from PowerShell 7. For Windows PowerShell 5.1 set `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)` for the current session before piping text. Keep links and codes out of your history.
-- On Windows 11 x64 we verified official bdpan 3.9.0 version and signed-out status, and observed update checks at local HTTP and SOCKS5 listeners. Windows share transfers, recovery and account writes used synthetic data. Live account transfers on Windows remain unverified.
+- On Windows 11 x64 with official bdpan 3.9.0 we verified browser authorization, live quota checks with both environment and system proxy settings, Chinese subfolder names, selection of multiple files, transfer and recovery. Local HTTP and SOCKS5 listeners also received update checks. When listings lack a standard MD5, compare files with trusted originals or expected SHA-256 hashes.
 
 ### macOS and Linux
 
@@ -104,7 +106,7 @@ Without the flag, status checks the installed version, login and selected route.
 - On macOS, automatic mode checks your trusted `PATH` for a compatible `proxychains4`. Install [proxychains-ng](https://github.com/rofl0r/proxychains-ng) through [Homebrew](https://formulae.brew.sh/formula/proxychains-ng) if needed. Set `PANREAD_PROXYCHAINS` to its absolute path to select it explicitly in automatic mode. Use `--proxy-mode env` to avoid external helpers.
 - Linux defaults to `env`. Some bdpan requests ignore environment variables. The official Linux ARM64 and x86-64 bdpan 3.9.0 builds are static, which limits `proxychains4`. For these binaries, verify a compatible [graftcp release](https://github.com/hmgle/graftcp/releases) and explicitly choose `--proxy-mode graftcp`. We tested v0.12.0. The helper traces its child process. Keep system protections enabled. `PANREAD_GRAFTCP` sets its absolute path and does not enable tracing on its own.
 - In `graftcp` mode, DNS resolution stays local. The helper forwards TCP by destination IP and port with a single upstream and no automatic fallback to direct connections. Both helpers support unauthenticated HTTP CONNECT or SOCKS5 at an IPv4 address or `localhost`. For named, IPv6, HTTPS or authenticated proxies, use `env` and secure environment settings. Never paste credentials into command arguments.
-- When `NO_PROXY` or system settings exclude a Baidu service host, automatic mode uses a direct connection. An explicitly conflicting proxy is rejected. We verified real downloads on macOS. In an isolated Linux ARM64 guest, the official bdpan 3.9.0 update check reached local HTTP and SOCKS5 listeners through graftcp. Linux account downloads remain unverified.
+- When `NO_PROXY` or system settings exclude a Baidu service host, automatic mode uses a direct connection. An explicitly conflicting proxy is rejected. We verified real downloads on Windows and macOS. In an isolated Linux ARM64 guest, the official bdpan 3.9.0 update check reached local HTTP and SOCKS5 listeners through graftcp. Linux account downloads remain unverified.
 
 Replace the example endpoint with your own. To keep the same settings across commands, use `PANREAD_PROXY` and `PANREAD_PROXY_MODE`. These settings only affect Panread share commands. A network failure never triggers an automatic resubmission. Use `share resume` for an existing transfer.
 

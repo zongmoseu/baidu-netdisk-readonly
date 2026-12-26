@@ -240,7 +240,7 @@ class ShareCommands(unittest.TestCase):
                 PANREAD_PROXY="direct",
                 PANREAD_PROXY_MODE="auto",
             ),
-            patch("panread.bdpan.subprocess.run", side_effect=self.fake),
+            patch("panread.bdpan._run_process", side_effect=self.fake),
         ):
             mock.start()
             self.addCleanup(mock.stop)

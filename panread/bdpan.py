@@ -4,9 +4,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -214,6 +216,43 @@ def executable_path():
     raise Error("请将 PANREAD_BDPAN 设为可信的 bdpan.exe 绝对路径，或将其目录加入 PATH。")
 
 
+def _run_process(argv, *, timeout, **options):
+    """An interrupted Windows child must exit before its output directory is removed."""
+    if (
+        not local.WINDOWS
+        or threading.current_thread() is not threading.main_thread()
+        or signal.getsignal(signal.SIGINT) is not signal.default_int_handler
+    ):
+        return subprocess.run(argv, timeout=timeout, check=False, **options)
+
+    # Ctrl+C can arrive after CreateProcessW succeeds but before Popen returns.
+    # Raising inside that window loses the handle, leaving bdpan free to write
+    # to the old temporary path after cleanup. Defer only until we own the child.
+    interrupted = False
+
+    def defer_interrupt(signum, frame):
+        nonlocal interrupted
+        interrupted = True
+
+    previous = signal.signal(signal.SIGINT, defer_interrupt)
+    try:
+        with subprocess.Popen(argv, **options) as child:
+            try:
+                signal.signal(signal.SIGINT, previous)
+                if interrupted:
+                    raise KeyboardInterrupt
+                stdout, stderr = child.communicate(timeout=timeout)
+            except BaseException:
+                # A second Ctrl+C must not interrupt the wait for the writer to exit.
+                signal.signal(signal.SIGINT, defer_interrupt)
+                child.kill()
+                child.wait()
+                raise
+            return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 class Bdpan:
     def __init__(self, route=None):
         executable = executable_path()
@@ -238,13 +277,12 @@ class Bdpan:
                     # Pass lpApplicationName explicitly. Parsing it from the command
                     # line still imposes MAX_PATH, even with an extended path prefix.
                     options["executable"] = str(local.native(self.executable))
-                result = subprocess.run(
+                result = _run_process(
                     argv,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     timeout=timeout,
-                    check=False,
                     **options,
                 )
         except subprocess.TimeoutExpired:

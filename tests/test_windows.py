@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -345,7 +346,7 @@ class WindowsInputs(unittest.TestCase):
     def test_reject_overlong_command_before_launch(self):
         with (
             patch.dict(os.environ, PANREAD_BDPAN=sys.executable),
-            patch("subprocess.run") as child,
+            patch.object(bdpan, "_run_process") as child,
         ):
             adapter = bdpan.Bdpan(proxy.Route("direct", "option"))
             with (
@@ -358,13 +359,61 @@ class WindowsInputs(unittest.TestCase):
 
 @unittest.skipUnless(WINDOWS, "native Windows")
 class NativeDiagnostics(unittest.TestCase):
+    def test_interrupt_during_launch_stops_child_before_temp_cleanup(self):
+        # Deliver the Python SIGINT callback after CreateProcess but before Popen
+        # returns to its caller. A real console event here would hit the test runner.
+        original = signal.getsignal(signal.SIGINT)
+        popen = subprocess.Popen
+        children = []
+
+        def interrupt_during_launch(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            children.append(process)
+            signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
+            return process
+
+        with (
+            tempfile.TemporaryDirectory() as home,
+            patch.dict(os.environ, PANREAD_BDPAN=sys.executable),
+            patch.object(subprocess, "Popen", side_effect=interrupt_during_launch),
+        ):
+            adapter = bdpan.Bdpan(proxy.Route("direct", "option"))
+            try:
+                with local.private_temp(Path(home).resolve()) as tmp:
+                    with self.assertRaises(KeyboardInterrupt):
+                        adapter._run("-I", "-S", "-c", "import time; time.sleep(30)", str(tmp))
+                    self.assertEqual(len(children), 1)
+                    self.assertIsNotNone(children[0].poll(), "late writer survived Ctrl+C")
+                    self.assertIs(signal.getsignal(signal.SIGINT), original)
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=5)
+                    if child.stdout:
+                        child.stdout.close()
+
+    def test_timeout_and_start_failure_restore_interrupt_handler(self):
+        original = signal.getsignal(signal.SIGINT)
+        with patch.dict(os.environ, PANREAD_BDPAN=sys.executable):
+            adapter = bdpan.Bdpan(proxy.Route("direct", "option"))
+            with self.assertRaisesRegex(Error, "超时"):
+                adapter._run("-I", "-S", "-c", "import time; time.sleep(30)", timeout=0.1)
+            self.assertIs(signal.getsignal(signal.SIGINT), original)
+            with (
+                patch.object(subprocess, "Popen", side_effect=OSError),
+                self.assertRaisesRegex(Error, "启动失败"),
+            ):
+                adapter._run("version")
+            self.assertIs(signal.getsignal(signal.SIGINT), original)
+
     def test_connectex_diagnostic_redacts_and_does_not_replay(self):
         data = {"code": 1, "error": "connectex: private-endpoint secret"}
         failed = subprocess.CompletedProcess([], 1, stdout=json.dumps(data).encode())
         endpoint = proxy.parse_endpoint("localhost:8765")
         with (
             patch.dict(os.environ, PANREAD_BDPAN=sys.executable),
-            patch("subprocess.run", return_value=failed) as call,
+            patch.object(bdpan, "_run_process", return_value=failed) as call,
         ):
             adapter = bdpan.Bdpan(proxy.Route("env", "option", endpoint))
             with self.assertRaisesRegex(Error, "Windows") as caught:

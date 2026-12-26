@@ -11,7 +11,9 @@
 | 把分享文件下载到电脑 | `share download` | 先预览。执行时会先转存，网盘中会保留一份副本 |
 | 新建、复制、移动、改名、上传、删除 | `login --root '/测试区' --allow-write` | 需要重新授权、逐次预览。删除时还要单独确认 |
 
-> 本版已在 macOS 上经 HTTP 和 SOCKS5 代理从已有网盘副本下载公开样例，核对大小、MD5 和 SHA-256。Windows 与 Linux 已做代理和离线流程测试，尚未用真实账号下载。目录管理写入只做过离线测试。请先用可丢弃的数据试用。
+> 已在 Windows 上用真实账号转存公开样例，中断后恢复并与发布方原件逐字节核对。macOS 经 HTTP 和 SOCKS5 代理从已有网盘副本下载公开样例，核对大小、MD5 和 SHA-256。Linux 尚未用真实账号下载。目录管理写入只做过离线测试。请先用可丢弃的数据试用。
+
+**Windows 中断修复尚未发布。** 在 `bdpan.exe` 启动的瞬间按 Ctrl+C，已发布的 `v0.2.0-alpha.4` 可能在 `--out` 下留下一个 `.panread-…` 临时文件。本分支会先等待子进程退出，再清理临时目录。要验证修复，请在本分支源码目录运行 `py -3 -m panread` 或 `py -3 scripts/build_zipapp.py`。下方预览包仍是原版。
 
 ## 下载预览版
 
@@ -57,7 +59,7 @@ py -3 .\panread.pyz share download --pick '第一讲.pdf' --out '.\下载 资料
 - 上例到预览为止。确认账号、网盘副本位置和本机目录后，才在同一条下载命令后加 `--apply PLAN_ID`。已提交或中断时用 `py -3 .\panread.pyz share resume RESUME_ID --out '.\下载 资料' --json`。只允许一个进程恢复同一任务。已完成文件会复验，未完成的单个文件从头下载。
 - 可在本人终端按提示粘贴一行分享。重定向输出使用 UTF-8。PowerShell 传送含中文的管道输入时，建议用 PowerShell 7。Windows PowerShell 5.1 可在当前会话先设 `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`，再用 `Get-Clipboard -Raw | py -3 .\panread.pyz share list --json`。不要把分享和提取码写进命令历史。
 - 网盘路径始终用 `/`，例如 `/资料库`、`数学/第一讲.pdf`。本机路径可用盘符、反斜杠、中文和空格。请选择普通本机 NTFS 目录。拒绝 UNC 路径、映射网络驱动器、设备路径、目录联接、符号链接、其他重解析点、备用数据流及 Windows 保留名称。遇到不兼容的名称时请缩小选择范围。不会为保存文件而擅自改名。
-- 已在 Windows 11 x64 用官方 `bdpan.exe` 3.9.0 实测版本、空配置登录状态和通过本机 HTTP、SOCKS5 代理发出的更新检查。下载、恢复与管理写入使用合成数据，尚未在 Windows 上用真实账号转存或写入。
+- 在 Windows 11 x64 和官方 `bdpan.exe` 3.9.0 上验证了网页登录授权、环境代理与系统代理下的真实容量查询，以及公开分享的中文子目录、多文件选择、转存和恢复。已用本机 HTTP、SOCKS5 监听器验证更新检查。分享清单缺少标准 MD5 时，请另行核对可信原件或预期 SHA-256。
 
 ### macOS 和 Linux
 
@@ -137,7 +139,7 @@ unset PANREAD_PROXY PANREAD_PROXY_MODE
 - `PANREAD_PROXY_MODE` 可固定后续命令使用的模式。`PANREAD_PROXYCHAINS` 指定 `proxychains4` 的绝对路径，自动模式会优先使用它。`PANREAD_GRAFTCP` 只指定程序的绝对路径，仍需显式选择 `graftcp` 模式。指定的工具不可用时会报错。
 - 兼容模式支持无需认证的 HTTP CONNECT 和 SOCKS5 代理，地址使用 IPv4 或 `localhost`。代理域名、IPv6、HTTPS 代理或带认证的代理请用 `env`。不要把口令放在参数里。对百度接口生效的 `NO_PROXY` 或系统例外会阻止整进程代理。此时自动模式直连，显式指定冲突的代理会报错。
 - `graftcp` 模式保留本机 DNS 解析，只转发 TCP，向代理提交 IP 和端口。Panread 为工具指定单一代理，禁用其自动直连回退。代理需支持按 IP 连接。受保护的程序可能不允许外部工具接管连接。
-- 验证范围包括 macOS 真实账号下载，以及隔离 Linux ARM64 中官方 bdpan 3.9.0 的更新检查请求到达本地 HTTP 和 SOCKS5 测试代理。Linux 尚未进行真实账号下载验证。
+- 验证范围包括 Windows 和 macOS 真实账号下载，以及隔离 Linux ARM64 中官方 bdpan 3.9.0 的更新检查请求到达本地 HTTP 和 SOCKS5 测试代理。Linux 尚未进行真实账号下载验证。
 - 若之前已提交转存，修复网络后请用原 `resume_id` 继续。网络失败时不会自动更换代理或重发转存请求。
 
 ### 选文件并预览

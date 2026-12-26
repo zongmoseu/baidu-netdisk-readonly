@@ -356,7 +356,7 @@ class Diagnostics(unittest.TestCase):
             result = subprocess.CompletedProcess([], 0, stdout=error)
             with (
                 patch.dict(os.environ, PANREAD_BDPAN=sys.executable),
-                patch.object(subprocess, "run", return_value=result) as call,
+                patch.object(bdpan, "_run_process", return_value=result) as call,
                 self.assertRaisesRegex(bdpan.NetworkFailure, hint) as problem,
             ):
                 bdpan.Bdpan(route)._run("transfer", "select")
