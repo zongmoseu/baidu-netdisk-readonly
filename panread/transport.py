@@ -87,7 +87,7 @@ class Transport:
         ):
             raise Error("连接目标不在允许范围内。")
         headers = {
-            "User-Agent": "pan.baidu.com" if media else "panread/0.1",
+            "User-Agent": "pan.baidu.com" if media else "panread/0.2",
             "Accept-Encoding": "identity",
         }
         try:

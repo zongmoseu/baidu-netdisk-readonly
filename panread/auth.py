@@ -8,6 +8,7 @@ import secrets
 import stat
 import tempfile
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib import parse
@@ -51,7 +52,12 @@ def load_session():
         ):
             raise Error("本机授权文件应为本人独占的普通文件，权限应为 600。")
         value = json.loads(os.read(fd, 16385))
-        session = Session(scope(value["root"]), value["token"], int(value["expires"]))
+        session = Session(
+            scope(value["root"]),
+            value["token"],
+            int(value["expires"]),
+            value.get("allow_write") is True,
+        )
         if not TOKEN.fullmatch(session.token):
             raise ValueError
     except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
@@ -65,7 +71,12 @@ def load_session():
 
 def save_new(session):
     path = session_file()
-    data = {"root": session.root, "token": session.token, "expires": session.expires}
+    data = {
+        "root": session.root,
+        "token": session.token,
+        "expires": session.expires,
+        "allow_write": session.allow_write,
+    }
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent) as tmp:
         os.fchmod(tmp.fileno(), 0o600)
         json.dump(data, tmp)
@@ -106,12 +117,19 @@ def parse_result(value, root, hours):
         raise Error("请复制百度官方授权成功页地址，确认权限已授予且尚未过期。") from None
 
 
-def page(root, hours, nonce, notice="", done=False):
+def page(root, hours, nonce, notice="", done=False, *, allow_write=False):
+    mode = "管理模式" if allow_write else "只读模式"
+    consent = (
+        '<p><label><input type="checkbox" name="allow_write" value="yes" required>'
+        "允许在这个目录新增、上传、复制、移动、重命名和删除。每次操作均需预览，删除另行确认。</label></p>"
+        if allow_write
+        else ""
+    )
     form = (
         ""
         if done
         else f"""
-    <p>本机最多保留授权 {hours} 小时。工具只读取文件，但百度授权范围可能更大。
+    <p>{mode}，本机最多保留授权 {hours} 小时。百度授权范围可能更大。
     本机目录限制不约束其他程序。仅在可信个人设备上使用。</p>
     <ol>
     <li>打开<a href="{INSTRUCTIONS}" target="_blank" rel="noreferrer noopener">百度官方 MCP 说明</a>，
@@ -123,6 +141,7 @@ def page(root, hours, nonce, notice="", done=False):
     <label for="result">百度授权成功页的完整地址</label>
     <input id="result" name="result" type="password" autocomplete="new-password"
       placeholder="仅粘贴到本机，内容会隐藏" maxlength="6500" required>
+    {consent}
     <button type="submit">核对目录并连接</button>
     </form>
     <small>本机将验证目录并把授权凭据以明文写入 ~/.panread/session.json，
@@ -140,7 +159,7 @@ def page(root, hours, nonce, notice="", done=False):
       border-radius:8px;padding:.5rem .8rem;border:1px solid #98b0b6;margin:.3rem 0 1rem}}
     button{{background:#00634f;color:white;cursor:pointer}} [role=status]{{color:#814413}}
     </style><main><strong>Panread · 仅限本机</strong><h1>{"目录已连接" if done else "连接百度网盘"}</h1>
-    <p>读取目录　<code>{html.escape(root)}</code></p><p role="status">{html.escape(notice)}</p>
+    <p>{mode}　<code>{html.escape(root)}</code></p><p role="status">{html.escape(notice)}</p>
     {form}</main></html>""".encode()
 
 
@@ -155,9 +174,12 @@ class LocalServer(HTTPServer):
         return connection, address
 
 
-def make_server(root, hours, port=0):
+def make_server(root, hours, port=0, *, allow_write=False):
     root = scope(root)
     nonce = secrets.token_urlsafe(32)
+
+    def render(notice="", done=False):
+        return page(root, hours, nonce, notice, done, allow_write=allow_write)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -185,7 +207,7 @@ def make_server(root, hours, port=0):
         def do_GET(self):
             if self.path != "/" or not self.correct_host():
                 return self.reply(404)
-            self.reply(content=page(root, hours, nonce))
+            self.reply(content=render())
 
         def do_POST(self):
             if (
@@ -205,21 +227,19 @@ def make_server(root, hours, port=0):
             if form.get("state") != [nonce] or len(form.get("result", [])) != 1:
                 return self.reply(403)
             try:
-                session = parse_result(form["result"][0], root, hours)
+                if allow_write and form.get("allow_write") != ["yes"]:
+                    raise Error("开启管理模式需要本人勾选确认。")
+                session = replace(
+                    parse_result(form["result"][0], root, hours), allow_write=allow_write
+                )
                 Client(session).probe()
                 save_new(session)
             except Error as exc:
-                return self.reply(400, page(root, hours, nonce, str(exc)))
+                return self.reply(400, render(str(exc)))
             except Exception:  # noqa: BLE001 - redact unexpected failures at the UI boundary
-                return self.reply(
-                    400, page(root, hours, nonce, "连接未完成，请检查网络和本机权限。")
-                )
+                return self.reply(400, render("连接未完成，请检查网络和本机权限。"))
             self.server.finished = True
-            self.reply(
-                content=page(
-                    root, hours, nonce, "可关闭两页。请复制普通文字替换剪贴板内容。", True
-                )
-            )
+            self.reply(content=render("可关闭两页。请复制普通文字替换剪贴板内容。", True))
 
     server = LocalServer(("127.0.0.1", port), Handler)
     server.address = f"127.0.0.1:{server.server_port}"
@@ -229,10 +249,10 @@ def make_server(root, hours, port=0):
     return server
 
 
-def login(root, hours=8, port=0):
+def login(root, hours=8, port=0, *, allow_write=False):
     if session_file().exists():
         raise Error("本机已有授权记录，请先运行 status 或 logout。")
-    with make_server(root, hours, port) as server:
+    with make_server(root, hours, port, allow_write=allow_write) as server:
         print(f"请在本机浏览器打开 {server.origin}/ （10 分钟内有效）", flush=True)
         start = time.monotonic()
         while not server.finished and time.monotonic() - start < WINDOW_SECONDS:

@@ -1,3 +1,3 @@
-"""Read-only Baidu Netdisk client. No cloud mutation commands."""
+"""Baidu Netdisk client. Read-only by default, explicit approval for changes."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0a1"

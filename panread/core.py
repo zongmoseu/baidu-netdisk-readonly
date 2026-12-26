@@ -9,6 +9,10 @@ class Error(Exception):
     """Safe to display. Never put remote payloads or credentials here."""
 
 
+def normalized(name):
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def printable(value):
     """Reject terminal control characters, bidi overrides and ambiguous filenames."""
     return isinstance(value, str) and not any(
@@ -53,6 +57,7 @@ class Session:
     root: str
     token: str = field(repr=False)
     expires: int = 0
+    allow_write: bool = False
 
     def absolute(self, path):
         base = scope(self.root)

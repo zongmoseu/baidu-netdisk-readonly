@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "baidu-netdisk-readonly"
-version = "0.1.0"
-description = "A directory-scoped, read-only Baidu Netdisk CLI for people and AI agents"
+version = "0.2.0a1"
+description = "Baidu Netdisk CLI with scoped reads, share downloads and opt-in file management"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

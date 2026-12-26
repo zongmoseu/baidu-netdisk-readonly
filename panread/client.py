@@ -185,6 +185,11 @@ class Client:
         result = self._copy(item, data)
         return data.getvalue(), result
 
+    def verify_content(self, entry, expected):
+        """Stream without keeping a second local copy if cloud metadata has no checksum."""
+        with open(os.devnull, "wb") as sink:
+            self._copy(entry, sink, expected)
+
     def get(self, path, output_dir, expected=None):
         relative(path)
         if expected is not None:

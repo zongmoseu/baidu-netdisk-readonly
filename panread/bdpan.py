@@ -1,0 +1,261 @@
+"""Restricted adapter for the optional official bdpan command-line program."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .approval import fingerprint
+from .core import Error, normalized, relative
+
+APP = "/apps/bdpan/"
+DISPLAY = "我的应用数据/bdpan/"
+MAX_ITEMS = 50000
+BAD_FORMAT = "无法识别 bdpan 的 JSON 响应。请检查官方 CLI 的版本。"
+
+
+class Rejected(Error):
+    """Baidu explicitly refused this selection before any transfer."""
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str
+    remote: str = field(repr=False)
+    fid: str = field(repr=False)
+    directory: bool
+    size: int
+    md5: str = field(repr=False, default="")
+
+    def public(self):
+        return {
+            "path": self.name,
+            "type": "dir" if self.directory else "file",
+            "bytes": self.size,
+        }
+
+
+def item(row, parent="", *, staged=False):
+    if not isinstance(row, dict):
+        raise Error(BAD_FORMAT)
+    path = row.get("path") or row.get("remote_path")
+    if staged and isinstance(path, str) and path.startswith(DISPLAY):
+        path = APP + path[len(DISPLAY) :]
+    name = row.get("server_filename") or row.get("name") or row.get("filename")
+    if not path and name and parent and isinstance(name, str):
+        path = parent + "/" + name
+    if not isinstance(path, str) or not path.startswith("/") or not relative(path[1:]):
+        raise Error("分享条目的路径无效。")
+    folder, _, actual = path.rpartition("/")
+    if (parent and parent != folder) or (name and actual != name) or actual.strip() != actual:
+        raise Error("分享条目与所在目录不匹配。")
+    directory = row.get("isdir", row.get("is_dir", row.get("type")))
+    if directory in (True, 1, "1", "dir", "folder", "directory", "true"):
+        directory = True
+    elif directory in (False, 0, "0", "file", "false"):
+        directory = False
+    else:
+        raise Error(BAD_FORMAT)
+    size = str(0 if directory else row.get("size", row.get("bytes")))
+    fid = str(row.get("fs_id", row.get("fsid", "")))
+    if not re.fullmatch(r"[0-9]{1,20}", size) or (
+        not staged and not re.fullmatch(r"[0-9]{1,24}", fid)
+    ):
+        raise Error(BAD_FORMAT)
+    md5 = str(row.get("md5", "")).lower()
+    if not re.fullmatch(r"[0-9a-f]{32}", md5):
+        md5 = ""
+    return Item(actual, path, fid, directory, int(size), md5)
+
+
+def decode(result):
+    # Suppress stdout, stderr, arguments and returned links even on errors.
+    try:
+        obj = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        raise Error("bdpan 未返回可用的 JSON。请检查登录、网络和 CLI 版本。") from None
+    if isinstance(obj, dict):
+        for part in (obj, obj.get("data"), obj.get("error")):
+            if not isinstance(part, dict):
+                continue
+            for k in ("errno", "code", "error_code"):
+                code = str(part.get(k, 0))
+                if code == "0":
+                    continue
+                if code == "13003":
+                    raise Rejected("分享需要正确的提取码。请连同提取码一起粘贴。")
+                if code == "13004":
+                    raise Rejected("分享已失效、被取消或不存在。")
+                if code in ("13061", "13041"):
+                    raise Rejected("分享所选项目已失效或不匹配，请重新查询。")
+                if code in ("13072", "13073"):
+                    raise Rejected("超出百度单次转存数量限制。请改用 --pick 选择部分文件。")
+                if code in ("406", "13071", "13070"):
+                    raise Error("分享验证或转存状态暂不可用。请先在百度网盘核对结果。")
+                if not re.fullmatch(r"-?[0-9]{1,8}", code):
+                    code = "未知"
+                raise Error(f"bdpan 请求被拒绝（错误码 {code}），请检查登录、分享和授权。")
+            if part.get("success") is False or part.get("status") in (
+                "error",
+                "failed",
+                "pending_auth",
+                "auth_required",
+            ):
+                raise Error("bdpan 未完成操作。请检查登录或分享权限。")
+    if result.returncode or not isinstance(obj, (list, dict)):
+        raise Error("bdpan 未成功退出。请检查登录、权限、网络和 CLI 版本。")
+    return obj
+
+
+def unwrap(obj):
+    return obj.get("data", obj) if isinstance(obj, dict) else obj
+
+
+def rows(obj, limit):
+    data = unwrap(obj)
+    items = data
+    if isinstance(data, dict):
+        items = next((data[k] for k in ("items", "list", "files") if k in data), None)
+    if not isinstance(items, list):
+        raise Error(BAD_FORMAT)
+    more = len(items) >= limit
+    for container in (data, obj):
+        if isinstance(container, dict) and "has_more" in container:
+            more = container["has_more"]
+            if more not in (True, False, "1", "0", "true", "false"):
+                raise Error(BAD_FORMAT)
+            more = more in (True, "1", "true")
+            break
+    return items, more
+
+
+class Bdpan:
+    def __init__(self):
+        executable = os.environ.get("PANREAD_BDPAN") or shutil.which("bdpan")
+        if not executable or not os.path.isabs(executable):
+            raise Error(
+                "分享功能需要百度官方 bdpan。请安装后登录，或将 PANREAD_BDPAN 设为其绝对路径。"
+            )
+        path = Path(executable)
+        if not path.is_file() or not os.access(path, os.X_OK):
+            raise Error("找不到可执行的官方 bdpan。")
+        self.executable = str(path.resolve())
+
+    def _run(self, *args, timeout=90):
+        try:
+            result = subprocess.run(
+                [self.executable, *args, "--json", "--no-check-update"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise Error("bdpan 启动失败或超时，操作结果未知。") from None
+        return decode(result)
+
+    def status(self):
+        data = unwrap(self._run("version"))
+        version = str(data.get("version", "")) if isinstance(data, dict) else ""
+        match = re.fullmatch(r"v?([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})", version)
+        if not match or tuple(map(int, match.groups())) < (3, 9, 0):
+            raise Error("分享功能请使用百度官方 bdpan 3.9.0 或更新版本。")
+        profile = self.profile(required=False)
+        return {
+            "status": "ready" if profile else "login_required",
+            "bdpan_version": version,
+            "authenticated": bool(profile),
+            "message": "请确认 bdpan 使用的是预期账号。下载分享会在该账号中保留副本。"
+            if profile
+            else "请先在本机单独登录百度官方 bdpan，再使用分享功能。",
+        }
+
+    def profile(self, *, required=True):
+        data = unwrap(self._run("whoami"))
+        if (
+            not isinstance(data, dict)
+            or data.get("authenticated") is not True
+            or (data.get("has_valid_token") is False)
+        ):
+            if not required:
+                return None
+            raise Error("请先在本机单独登录百度官方 bdpan 并确认账号。Panread 登录不能替代它。")
+        # Some releases expose no account identifier. Bind to the reported login
+        # context and config location in that case, without reading bdpan's secrets.
+        identity = next(
+            (data[k] for k in ("uid", "uk", "user_id", "username") if data.get(k)), None
+        )
+        if not identity:
+            identity = data.get("expires_at")
+        if not identity:
+            raise Error("无法确定 bdpan 登录状态。")
+        return fingerprint([self.executable, os.environ.get("BDPAN_CONFIG_DIR"), identity])
+
+    def listing(self, link, parent=""):
+        """A missing link means a staged folder. Never allow arbitrary cloud paths here."""
+        if link is None and not re.fullmatch(r"/apps/bdpan/Panread-[a-f0-9]{24}(/.+)?", parent):
+            raise Error("转存目录不正确。")
+        if parent:
+            relative(parent[1:])
+        limit = 100 if link else 1000
+        seen = set()
+        count = 0
+        for page in range(1, MAX_ITEMS // limit + 2):
+            if link:
+                args = ["transfer", "list", link, "--page", str(page), "--page-size", str(limit)]
+                if parent:
+                    args.extend(["--source-dir", parent])
+            else:
+                args = ["ls", parent, "--limit", str(limit), "--start", str(count)]
+            raw, more = rows(self._run(*args), limit)
+            for record in raw:
+                entry = item(record, parent, staged=link is None)
+                key = normalized(entry.name)
+                if key in seen:
+                    raise Error("目录中有重名、近似名称或分页重复。为避免覆盖，已停止。")
+                seen.add(key)
+                count += 1
+                if count > MAX_ITEMS:
+                    raise Error("目录过大，请选择更小的目录。")
+                yield entry
+            if not raw or not more:
+                return
+        raise Error("目录分页过多，请缩小选择范围。")
+
+    def transfer(self, link, ids, stage):
+        if not re.fullmatch(r"/apps/bdpan/Panread-[a-f0-9]{24}", stage):
+            raise Error("转存目录不正确。")
+        selection = ",".join(ids)
+        if (
+            not ids
+            or len(set(ids)) != len(ids)
+            or any(not re.fullmatch(r"[0-9]{1,24}", fid) for fid in ids)
+        ):
+            raise Rejected("分享所选文件标识有误或重复，请重新查询。")
+        if len(selection) > 100000:
+            raise Rejected("同时选择的项目太多，请选择更小的目录。")
+        raw = self._run(
+            "transfer", "select", link, "--fsid", selection, "--dir", stage, timeout=300
+        )
+        if not isinstance(raw, dict):
+            raise Error(BAD_FORMAT)
+        data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+        task = str(
+            data.get("task_id")
+            or data.get("taskid")
+            or raw.get("task_id")
+            or raw.get("taskid")
+            or ""
+        )
+        submitted = any(part.get("status") == "submitted" for part in (raw, data))
+        return submitted, task if re.fullmatch(r"[0-9]{1,32}", task) else ""
+
+    def download(self, remote, destination):
+        if not re.fullmatch(r"/apps/bdpan/Panread-[a-f0-9]{24}/.+", remote):
+            raise Error("转存文件路径无效。")
+        relative(remote[1:])
+        self._run("download", remote, str(destination), timeout=3600)

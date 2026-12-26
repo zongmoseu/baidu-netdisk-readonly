@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from panread import auth
+from panread import approval, auth
 from panread.core import Error, Session
 
 ROOT = "/测试资料"
@@ -94,10 +94,9 @@ class SessionTests(TemporaryHome):
             auth.login(ROOT)
 
 
-class BrowserTests(TemporaryHome):
-    def setUp(self):
-        super().setUp()
-        self.server = auth.make_server(ROOT, 8)
+class LoopbackTests(TemporaryHome):
+    def start_server(self, server):
+        self.server = server
         self.addCleanup(self.server.server_close)
         thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
@@ -121,6 +120,12 @@ class BrowserTests(TemporaryHome):
         finally:
             conn.close()
 
+
+class BrowserTests(LoopbackTests):
+    def setUp(self):
+        super().setUp()
+        self.start_server(auth.make_server(ROOT, 8))
+
     def fields(self):
         status, headers, body = self.request()
         self.assertEqual(status, 200)
@@ -143,6 +148,7 @@ class BrowserTests(TemporaryHome):
         self.assertNotIn(FAKE, body + out.getvalue())
         self.assertNotIn("<form", body)
         self.assertEqual(auth.load_session().root, ROOT)
+        self.assertFalse(auth.load_session().allow_write)
         probe.assert_called_once_with()
 
     def test_wrong_host_origin_or_state(self):
@@ -170,3 +176,63 @@ class BrowserTests(TemporaryHome):
         body = auth.page("/<demo>", 8, "state", "<strong>example").decode()
         self.assertNotIn("<demo>", body)
         self.assertNotIn("<strong>example", body)
+
+    def test_extra_checkbox_cannot_enable_management_on_readonly_server(self):
+        form = {**self.fields(), "allow_write": "yes"}
+        with patch("panread.auth.Client.probe"):
+            self.assertEqual(self.request("POST", "/finish", form)[0], 200)
+        self.assertFalse(auth.load_session().allow_write)
+
+
+class ManagementBrowserTests(LoopbackTests):
+    def test_checkbox_required_to_enable_write_and_existing_login_unchanged(self):
+        self.start_server(auth.make_server(ROOT, 8, allow_write=True))
+        _, _, body = self.request()
+        self.assertIn('name="allow_write"', body)
+        state = re.search(r'name="state" value="([^"]+)"', body).group(1)
+        form = {"state": state, "result": CALLBACK}
+        with patch("panread.auth.Client.probe") as probe:
+            self.assertEqual(self.request("POST", "/finish", form)[0], 400)
+            self.assertFalse(auth.session_file().exists())
+            probe.assert_not_called()
+            form["allow_write"] = "yes"
+            self.assertEqual(self.request("POST", "/finish", form)[0], 200)
+            probe.assert_called_once()
+        self.assertTrue(auth.load_session().allow_write)
+
+
+class DeleteBrowserTests(LoopbackTests):
+    def setUp(self):
+        super().setUp()
+        self.start_server(approval.confirmation_server("<example>", "范例.txt"))
+        status, headers, body = self.request()
+        self.assertEqual(status, 200)
+        self.assertNotIn("<example>", body)
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        nonce = re.search(r'name="nonce" value="([^"]+)"', body).group(1)
+        self.form = {"action": "delete", "nonce": nonce, "name": "范例.txt"}
+
+    def test_requires_valid_host_origin_nonce_and_action(self):
+        for headers in (
+            {"Host": "localhost"},
+            {"Origin": "null"},
+            {"Origin": "https://example.org"},
+        ):
+            self.assertEqual(self.request("POST", "/confirm", self.form, headers)[0], 403)
+        invalid = {**self.form, "nonce": "wrong"}
+        self.assertEqual(self.request("POST", "/confirm", invalid)[0], 403)
+        self.assertIsNone(self.server.decision)
+        self.assertEqual(self.request("POST", "/confirm", self.form)[0], 200)
+        self.assertIs(self.server.decision, True)
+        self.assertEqual(self.request("POST", "/confirm", self.form)[0], 403)
+
+    def test_incorrect_name_is_cancellation(self):
+        self.form["name"] = "other.txt"
+        self.assertEqual(self.request("POST", "/confirm", self.form)[0], 200)
+        self.assertIs(self.server.decision, False)
+
+    def test_cancel_button_wins_even_with_correct_name(self):
+        self.form["action"] = "cancel"
+        self.assertEqual(self.request("POST", "/confirm", self.form)[0], 200)
+        self.assertIs(self.server.decision, False)
