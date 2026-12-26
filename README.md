@@ -1,6 +1,6 @@
 # Panread · 百度网盘 CLI
 
-**原生 Windows 开发分支 · 基于 v0.2.0-alpha.3**　[只读稳定版 v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [English](README.en.md) · [安全说明](SECURITY.md) · [MIT](LICENSE)
+**v0.2.0-alpha.4 预览版 · Windows、macOS、Linux**　[只读稳定版 v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [English](README.en.md) · [安全说明](SECURITY.md) · [MIT](LICENSE)
 
 让你或有终端权限的 AI 从百度网盘找资料、看正文、下载文件。这一版可以接收别人发来的分享消息，也可以在你指定的目录里管理文件。所有查询和操作结果都支持 JSON。工具不内置模型。
 
@@ -11,53 +11,64 @@
 | 把分享文件下载到电脑 | `share download` | 先预览。执行时会先转存，网盘中会保留一份副本 |
 | 新建、复制、移动、改名、上传、删除 | `login --root '/测试区' --allow-write` | 需要重新授权、逐次预览。删除时还要单独确认 |
 
-> 原标签在 macOS 上使用公开样例，分别通过 HTTP 和 SOCKS5 代理从已有副本下载，核对了大小、MD5 和 SHA-256。目录管理写入只做过离线测试。请先用可丢弃的数据试用。只需要读取资料时，可以继续用稳定版。
+> 本版已在 macOS 上经 HTTP 和 SOCKS5 代理从已有网盘副本下载公开样例，核对大小、MD5 和 SHA-256。Windows 与 Linux 已做代理和离线流程测试，尚未用真实账号下载。目录管理写入只做过离线测试。请先用可丢弃的数据试用。
 
-## 从开发分支运行
+## 下载预览版
 
-`feature/windows-native` 尚未发布。仓库的 `main` 仍是只读稳定版，`v0.2.0-alpha.3` 标签和原有下载包不含这里的 Windows 改动。版本号保留为 `0.2.0a3`，请用 `git branch --show-current` 和 `git rev-parse HEAD` 核对源码。
+三个系统使用同一份 [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.4/panread.pyz)。把它和 [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.4/SHA256SUMS) 下载到同一个新目录，进入该目录后按下方命令校验。版本应显示 `panread 0.2.0a4`。仓库 `main` 和 GitHub 的 Latest 仍指向只读稳定版。
 
 Panread 可在 Windows、macOS 和 Linux 上使用 Python 3.9 或更新版本运行，建议使用仍受支持的 Python。运行时只需标准库。只有分享功能需要另装官方 bdpan。
 
 ### Windows 原生运行
 
-在 PowerShell 中运行，无需 WSL、管理员权限或更改执行策略。
+在 PowerShell 中运行，无需 WSL、管理员权限或更改执行策略。如果没有 `py` 启动器，可把 `py -3` 换成已安装的 `python`。
 
 ```powershell
-git clone --single-branch --branch feature/windows-native https://github.com/zongmoseu/baidu-netdisk-readonly.git
-Set-Location baidu-netdisk-readonly
-py -3 -m panread --help
-py -3 scripts/build_zipapp.py
-py -3 .\dist\panread.pyz --version
+$expected = ((Get-Content -LiteralPath .\SHA256SUMS -Raw) -split '\s+')[0]
+if ((Get-FileHash -LiteralPath .\panread.pyz -Algorithm SHA256).Hash -ne $expected) {
+    throw 'SHA-256 mismatch'
+}
+py -3 .\panread.pyz --version
+py -3 .\panread.pyz --help
 ```
 
-如果没有 `py` 启动器，可以把 `py -3` 换成已安装的 `python`。下文的 `python3 panread.pyz` 在 PowerShell 中用 `py -3 .\dist\panread.pyz` 或 `py -3 -m panread` 替换。需要 `panread.exe` 时，可在项目根目录运行以下命令。
+下文的 `python3 panread.pyz` 在 PowerShell 中换成 `py -3 .\panread.pyz`。如果需要虚拟环境里的 `panread.exe`，也可以选择从源码安装。
 
 ```powershell
+git clone --single-branch --branch v0.2.0-alpha.4 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+Set-Location baidu-netdisk-readonly
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
 .\.venv\Scripts\panread.exe --help
 ```
 
+下面的示例使用单文件版。若已按上面的方法安装到虚拟环境，可在项目根目录用 `.\.venv\Scripts\panread.exe` 代替 `py -3 .\panread.pyz`。
+
 **分享功能**　需要独立登录的官方 `bdpan.exe` 3.9.0 或更新版本。[百度官方安装脚本](https://github.com/baidu-netdisk/bdpan-storage/blob/68cf5c7ba3246036ca350af96d4123de459c22b3/skills/baidu-drive/scripts/install.sh)列出了 [Windows x64 安装器](https://issuecdn.baidupcs.com/issue/netdisk/ai-bdpan/installer/3.8.4/bdpan-installer-windows-amd64.exe) 的 SHA-256。用 `Get-FileHash` 核对 `windows-amd64` 对应的值后再运行。该安装器版本为 3.8.4，本次测试用 `-version 3.9.0` 指定 CLI 版本。安装器可能更改用户 `PATH`。请本人核对并登录。以下路径需要换成本机实际路径。如果已将程序所在目录加入可信的 `PATH`，可省略第一行。
 
 ```powershell
 $env:PANREAD_BDPAN = 'C:\工具 目录\bdpan.exe'
-py -3 -m panread share status --json
+py -3 .\panread.pyz share status --check-network --json
 New-Item -ItemType Directory -Path '.\下载 资料' -Force
-py -3 -m panread share list --json
-py -3 -m panread share download --pick '第一讲.pdf' --out '.\下载 资料' --json
+py -3 .\panread.pyz share list --json
+py -3 .\panread.pyz share download --pick '第一讲.pdf' --out '.\下载 资料' --json
 ```
 
-- 上例到预览为止。确认账号、网盘副本位置和本机目录后，才在同一条下载命令后加 `--apply PLAN_ID`。已提交或中断时用 `py -3 -m panread share resume RESUME_ID --out '.\下载 资料' --json`。只允许一个进程恢复同一任务。已完成文件会复验，未完成的单个文件从头下载。
-- 可在本人终端按提示粘贴一行分享。重定向输出使用 UTF-8。PowerShell 传送含中文的管道输入时，建议用 PowerShell 7。Windows PowerShell 5.1 可在当前会话先设 `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`，再用 `Get-Clipboard -Raw | py -3 -m panread share list --json`。不要把分享和提取码写进命令历史。
+- 上例到预览为止。确认账号、网盘副本位置和本机目录后，才在同一条下载命令后加 `--apply PLAN_ID`。已提交或中断时用 `py -3 .\panread.pyz share resume RESUME_ID --out '.\下载 资料' --json`。只允许一个进程恢复同一任务。已完成文件会复验，未完成的单个文件从头下载。
+- 可在本人终端按提示粘贴一行分享。重定向输出使用 UTF-8。PowerShell 传送含中文的管道输入时，建议用 PowerShell 7。Windows PowerShell 5.1 可在当前会话先设 `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`，再用 `Get-Clipboard -Raw | py -3 .\panread.pyz share list --json`。不要把分享和提取码写进命令历史。
 - 网盘路径始终用 `/`，例如 `/资料库`、`数学/第一讲.pdf`。本机路径可用盘符、反斜杠、中文和空格。请选择普通本机 NTFS 目录。拒绝 UNC 路径、映射网络驱动器、设备路径、目录联接、符号链接、其他重解析点、备用数据流及 Windows 保留名称。遇到不兼容的名称时请缩小选择范围。不会为保存文件而擅自改名。
 - 已在 Windows 11 x64 用官方 `bdpan.exe` 3.9.0 实测版本、空配置登录状态和通过本机 HTTP、SOCKS5 代理发出的更新检查。下载、恢复与管理写入使用合成数据，尚未在 Windows 上用真实账号转存或写入。
 
 ### macOS 和 Linux
 
 ```sh
-git clone --single-branch --branch feature/windows-native https://github.com/zongmoseu/baidu-netdisk-readonly.git
+shasum -a 256 -c SHA256SUMS && python3 panread.pyz --version
+```
+
+Linux 也可用 `sha256sum -c SHA256SUMS` 校验。如需从源码构建，可执行以下命令。
+
+```sh
+git clone --single-branch --branch v0.2.0-alpha.4 https://github.com/zongmoseu/baidu-netdisk-readonly.git
 cd baidu-netdisk-readonly
 python3 -m panread --help
 python3 scripts/build_zipapp.py

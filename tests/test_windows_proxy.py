@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import socket
 import socketserver
 import ssl
@@ -104,12 +105,17 @@ class SystemSettings(unittest.TestCase):
             helper.assert_not_called()
 
     def test_credentials_never_in_diagnostics(self):
-        proxy.windows_settings.return_value = ("person:secret@server.invalid:5443", "", False)
+        password = secrets.token_hex(12)
+        proxy.windows_settings.return_value = (
+            f"person:{password}@server.invalid:5443",
+            "",
+            False,
+        )
         route = proxy.resolve()
         self.assertTrue(route.endpoint.authenticated)
         with route.invocation(["app"]) as (cmd, _):
             report = repr(route) + repr(cmd) + json.dumps(route.public())
-        for part in ("person", "secret", "server.invalid", "5443"):
+        for part in ("person", password, "server.invalid", "5443"):
             self.assertNotIn(part, report)
 
 

@@ -1,46 +1,51 @@
 # Panread · Baidu Netdisk CLI
 
-**Native Windows development branch, based on v0.2.0-alpha.3** · [Read-only stable v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [中文文档](README.md) · [Security](SECURITY.md) · [MIT](LICENSE)
+**Preview v0.2.0-alpha.4 · Windows, macOS and Linux** · [Read-only stable v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [中文文档](README.md) · [Security](SECURITY.md) · [MIT](LICENSE)
 
-Search a selected directory, preview text, download originals, or work with a Baidu share. File management is opt-in. The original alpha.3 build was tested with a public sample on macOS through both HTTP and SOCKS5 proxies. Directory management writes have only been tested offline. Start with disposable data.
+Search a selected directory, preview text, download originals, or work with a Baidu share. File management is opt-in. We downloaded an existing public sample on macOS through HTTP and SOCKS5 proxies. Windows and Linux were tested with local proxies and synthetic downloads. Live downloads on both remain unverified. Directory management writes have only been tested offline. Start with disposable data.
 
-## Run the development branch
+## Download the preview
 
-The Windows changes are only on `feature/windows-native`. The read-only `main` branch and the existing alpha.3 release downloads are unchanged. This development build still prints `0.2.0a3`. Check the branch and commit with `git branch --show-current` and `git rev-parse HEAD`.
+Download [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.4/panread.pyz) and [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.4/SHA256SUMS) into a new folder. The same file runs on all three platforms. Verify it from that folder before use. The expected version is `panread 0.2.0a4`. The `main` branch and GitHub Latest still point to the read-only stable version.
 
 Use Python 3.9 or later on Windows, macOS or Linux. Prefer a supported Python version. The application uses the standard library. Only share commands require Baidu's CLI.
 
 ### Native Windows
 
-Run in PowerShell. No WSL, administrator privileges or execution policy changes are needed.
+Run in PowerShell. No WSL, administrator privileges or execution policy changes are needed. Use `python` in place of `py -3` if the launcher is unavailable.
 
 ```powershell
-git clone --single-branch --branch feature/windows-native https://github.com/zongmoseu/baidu-netdisk-readonly.git
-Set-Location baidu-netdisk-readonly
-py -3 -m panread --help
-py -3 scripts/build_zipapp.py
-py -3 .\dist\panread.pyz --version
+$expected = ((Get-Content -LiteralPath .\SHA256SUMS -Raw) -split '\s+')[0]
+if ((Get-FileHash -LiteralPath .\panread.pyz -Algorithm SHA256).Hash -ne $expected) {
+    throw 'SHA-256 mismatch'
+}
+py -3 .\panread.pyz --version
+py -3 .\panread.pyz --help
 ```
 
-Use `python` if the `py` launcher is unavailable. In the examples below replace `python3 panread.pyz` with `py -3 -m panread` or `py -3 .\dist\panread.pyz`. To install a native command in a virtual environment, run the following commands from the checkout.
+In the examples below, replace `python3 panread.pyz` with `py -3 .\panread.pyz` in PowerShell. To install a `panread.exe` entry point in a virtual environment, use the source checkout instead.
 
 ```powershell
+git clone --single-branch --branch v0.2.0-alpha.4 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+Set-Location baidu-netdisk-readonly
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
 .\.venv\Scripts\panread.exe --help
 ```
 
+The examples use the single file. For a virtual environment installation, run `.\.venv\Scripts\panread.exe` from the checkout in place of `py -3 .\panread.pyz`.
+
 For shares, use a trusted `bdpan.exe` 3.9.0 or later. [Baidu's installer script](https://github.com/baidu-netdisk/bdpan-storage/blob/68cf5c7ba3246036ca350af96d4123de459c22b3/skills/baidu-drive/scripts/install.sh) lists the [Windows x64 installer](https://issuecdn.baidupcs.com/issue/netdisk/ai-bdpan/installer/3.8.4/bdpan-installer-windows-amd64.exe) and its checksum. Use `Get-FileHash` to verify the `windows-amd64` SHA-256 before running it. We used installer 3.8.4 with `-version 3.9.0` to select the CLI version. The installer may change your user `PATH`. Sign in separately. Replace the example path with your own, or omit the first line when the executable is on a trusted `PATH`.
 
 ```powershell
 $env:PANREAD_BDPAN = 'C:\My Tools\bdpan.exe'
-py -3 -m panread share status --json
+py -3 .\panread.pyz share status --check-network --json
 New-Item -ItemType Directory -Path '.\My Downloads' -Force
-py -3 -m panread share list --json
-py -3 -m panread share download --pick 'Notes.pdf' --out '.\My Downloads' --json
+py -3 .\panread.pyz share list --json
+py -3 .\panread.pyz share download --pick 'Notes.pdf' --out '.\My Downloads' --json
 ```
 
-- This stops at the preview. Only after reviewing the account, disk space and cloud copy should you repeat the download command with `--apply PLAN_ID`. After submission, use `py -3 -m panread share resume RESUME_ID --out '.\My Downloads' --json`. Only one process can resume a task at a time.
+- This stops at the preview. Only after reviewing the account, disk space and cloud copy should you repeat the download command with `--apply PLAN_ID`. After submission, use `py -3 .\panread.pyz share resume RESUME_ID --out '.\My Downloads' --json`. Only one process can resume a task at a time.
 - Keep Netdisk paths slash-separated. Local paths can contain drive letters, backslashes, spaces and Unicode. Choose a regular local NTFS folder. Panread rejects UNC paths, mapped network drives, device paths, reparse points including junctions, alternate data streams and reserved Windows names. Narrow the selection if a name is unsupported.
 - Redirected output uses UTF-8. Paste a share at the hidden prompt or pipe it from PowerShell 7. For Windows PowerShell 5.1 set `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)` for the current session before piping text. Keep links and codes out of your history.
 - On Windows 11 x64 we verified official bdpan 3.9.0 version and signed-out status, and observed update checks at local HTTP and SOCKS5 listeners. Windows share transfers, recovery and account writes used synthetic data. Live account transfers on Windows remain unverified.
@@ -48,7 +53,13 @@ py -3 -m panread share download --pick 'Notes.pdf' --out '.\My Downloads' --json
 ### macOS and Linux
 
 ```sh
-git clone --single-branch --branch feature/windows-native https://github.com/zongmoseu/baidu-netdisk-readonly.git
+shasum -a 256 -c SHA256SUMS && python3 panread.pyz --version
+```
+
+On Linux you can also verify with `sha256sum -c SHA256SUMS`. To build from source, run the following commands.
+
+```sh
+git clone --single-branch --branch v0.2.0-alpha.4 https://github.com/zongmoseu/baidu-netdisk-readonly.git
 cd baidu-netdisk-readonly
 python3 -m panread --help
 python3 scripts/build_zipapp.py

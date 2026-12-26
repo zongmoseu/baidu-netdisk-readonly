@@ -1,4 +1,4 @@
-"""Native Windows filesystem, credential and process contracts. Never use a real login."""
+"""Portable Windows input checks and native filesystem, credential and process tests."""
 
 import hashlib
 import io
@@ -308,6 +308,25 @@ class Adapter(unittest.TestCase):
         self.assertEqual(result[0], [argument, "--json", "--no-check-update"])
         self.assertEqual(result[1], "http://localhost:3456")
 
+
+class WindowsInputs(unittest.TestCase):
+    """Exercise portable parsing on every host. Native handle tests stay Windows-only."""
+
+    def test_nested_windows_names_before_transfer(self):
+        folder = bdpan.Item("资料", "/资料", "1", True, 0)
+        for name in UNSAFE:
+            with self.subTest(name=name), patch.object(local, "WINDOWS", True):
+                provider = Mock()
+                provider.listing.return_value = [bdpan.Item(name, "/资料/" + name, "2", False, 1)]
+                with self.assertRaises(Error):
+                    share.inventory(provider, "synthetic", [folder])
+                provider.listing.assert_called_once_with("synthetic", "/资料")
+                provider.transfer.assert_not_called()
+        with patch.object(local, "WINDOWS", True):
+            for name in ("CONfig.txt", "COM10", "第一章 & 练习📖.txt", "📁" * 127 + "字"):
+                local.check_name(name)
+
+    @patch.object(local, "WINDOWS", True)
     def test_json_pipe_encodings_and_hidden_code(self):
         message = "链接：https://pan.baidu.com/s/1Example\r\n提取码：q7W8"
         for encoding in ("utf-8", "utf-8-sig", "utf-16", "gbk"):
@@ -329,10 +348,16 @@ class Adapter(unittest.TestCase):
             patch("subprocess.run") as child,
         ):
             adapter = bdpan.Bdpan(proxy.Route("direct", "option"))
-            with self.assertRaisesRegex(bdpan.Rejected, "长度"):
+            with (
+                patch.object(local, "WINDOWS", True),
+                self.assertRaisesRegex(bdpan.Rejected, "长度"),
+            ):
                 adapter._run("transfer", "select", "📖" * 16500)
             child.assert_not_called()
 
+
+@unittest.skipUnless(WINDOWS, "native Windows")
+class NativeDiagnostics(unittest.TestCase):
     def test_connectex_diagnostic_redacts_and_does_not_replay(self):
         data = {"code": 1, "error": "connectex: private-endpoint secret"}
         failed = subprocess.CompletedProcess([], 1, stdout=json.dumps(data).encode())
