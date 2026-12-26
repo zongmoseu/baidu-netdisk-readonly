@@ -12,6 +12,7 @@ FILES = (
     "panread/auth.py",
     "panread/approval.py",
     "panread/bdpan.py",
+    "panread/proxy.py",
     "panread/share.py",
     "panread/share_files.py",
     "panread/operations.py",

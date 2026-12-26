@@ -8,6 +8,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import proxy
 from .approval import fingerprint
 from .core import Error, normalized, relative
 
@@ -19,6 +20,10 @@ BAD_FORMAT = "无法识别 bdpan 的 JSON 响应。请检查官方 CLI 的版本
 
 class Rejected(Error):
     """Baidu explicitly refused this selection before any transfer."""
+
+
+class NetworkFailure(Error):
+    """Only sanitized text may reach the caller."""
 
 
 @dataclass(frozen=True)
@@ -71,6 +76,44 @@ def item(row, parent="", *, staged=False):
     return Item(actual, path, fid, directory, int(size), md5)
 
 
+def network_error(obj):
+    """Classify Baidu's code=1 wrapper without ever reflecting its error text."""
+    parts = [p for p in (obj, obj.get("data"), obj.get("error")) if isinstance(p, dict)]
+    if any(
+        str(p.get(key, 0)) not in ("0", "1")
+        for p in parts
+        for key in ("code", "errno", "error_code")
+    ):
+        return
+    if not any(
+        str(p.get("code")) == "1"
+        or p.get("success") is False
+        or p.get("status") in ("failed", "error")
+        or p.get("error")
+        for p in parts
+    ):
+        return
+    text = " ".join(
+        str(p[k])[-1500:]
+        for p in parts
+        for k in ("error", "message", "errmsg", "error_msg", "msg")
+        if isinstance(p.get(k), str)
+    ).lower()
+    if "http 406" in text:
+        raise Error("百度分享验证返回 HTTP 406。已停止，请稍后核对，勿重复提交。")
+    if any(key in text for key in ("certificate", "x509:", "tls: failed")):
+        raise Error("bdpan 的 TLS 证书验证失败。请检查可信网络与系统证书。")
+    if any(key in text for key in ("proxy authentication", "http 407", "proxyconnect tcp")):
+        raise Error("bdpan 无法连接代理或需要代理认证。请检查地址与代理配置。")
+    if re.search(
+        r"\beof\b|connection (refused|reset)|i/o timeout|deadline exceeded|"
+        r"no such host|network is unreachable|tls handshake timeout|dial tcp|"
+        r"network unreachable|连接超时|网络不可达|检查网络|网络连接失败|网络异常",
+        text,
+    ):
+        raise NetworkFailure("bdpan 网络连接失败。")
+
+
 def decode(result):
     # Suppress stdout, stderr, arguments and returned links even on errors.
     try:
@@ -78,6 +121,7 @@ def decode(result):
     except (ValueError, RecursionError):
         raise Error("bdpan 未返回可用的 JSON。请检查登录、网络和 CLI 版本。") from None
     if isinstance(obj, dict):
+        network_error(obj)
         for part in (obj, obj.get("data"), obj.get("error")):
             if not isinstance(part, dict):
                 continue
@@ -133,7 +177,7 @@ def rows(obj, limit):
 
 
 class Bdpan:
-    def __init__(self):
+    def __init__(self, route=None):
         executable = os.environ.get("PANREAD_BDPAN") or shutil.which("bdpan")
         if not executable or not os.path.isabs(executable):
             raise Error(
@@ -143,36 +187,69 @@ class Bdpan:
         if not path.is_file() or not os.access(path, os.X_OK):
             raise Error("找不到可执行的官方 bdpan。")
         self.executable = str(path.resolve())
+        self.route = route or proxy.resolve()
 
     def _run(self, *args, timeout=90):
+        command = [self.executable, *args, "--json", "--no-check-update"]
         try:
-            result = subprocess.run(
-                [self.executable, *args, "--json", "--no-check-update"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                timeout=timeout,
-                check=False,
-            )
+            with self.route.invocation(command) as (argv, options):
+                result = subprocess.run(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    timeout=timeout,
+                    check=False,
+                    **options,
+                )
+        except subprocess.TimeoutExpired:
+            raise Error("bdpan 请求超时，结果未知。请检查网络和代理，勿重复转存。") from None
         except (OSError, subprocess.SubprocessError):
-            raise Error("bdpan 启动失败或超时，操作结果未知。") from None
-        return decode(result)
+            raise Error(
+                "bdpan 或代理工具启动失败，结果未知。请检查可执行文件和代理配置。"
+            ) from None
+        try:
+            return decode(result)
+        except NetworkFailure as exc:
+            hint = {
+                "env": "若代理环境变量未生效，请检查代理端口，或安装 proxychains4 并使用 --proxy-mode proxychains。",
+                "direct": "当前为直连，请检查网络、代理设置与 NO_PROXY。",
+                "proxychains": "请核对代理协议、监听端口和 proxychains4 与当前 bdpan 的兼容性。",
+            }[self.route.mode]
+            raise NetworkFailure(
+                str(exc) + hint + "可用 share status --check-network 复查。"
+            ) from None
 
-    def status(self):
+    def status(self, check_network=False):
         data = unwrap(self._run("version"))
         version = str(data.get("version", "")) if isinstance(data, dict) else ""
         match = re.fullmatch(r"v?([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})", version)
         if not match or tuple(map(int, match.groups())) < (3, 9, 0):
             raise Error("分享功能请使用百度官方 bdpan 3.9.0 或更新版本。")
         profile = self.profile(required=False)
-        return {
+        report = {
             "status": "ready" if profile else "login_required",
             "bdpan_version": version,
             "authenticated": bool(profile),
+            "proxy": self.route.public(),
+            "network_checked": False,
             "message": "请确认 bdpan 使用的是预期账号。下载分享会在该账号中保留副本。"
             if profile
             else "请先在本机单独登录百度官方 bdpan，再使用分享功能。",
         }
+        if check_network and profile:
+            try:
+                # Call a read-only API and never copy any quota data into the report.
+                quota = unwrap(self._run("quota", timeout=30))
+                if not isinstance(quota, dict) or not any(
+                    str(quota.get(key, "")).isdigit()
+                    for key in ("total_bytes", "used_bytes", "total", "used")
+                ):
+                    raise Error("bdpan 未返回可用的容量查询结果，联网检查未通过。")
+                report["network_checked"] = True
+            except Error as exc:
+                report.update(status="failed", error=str(exc), message="只读联网检查未通过。")
+        return report
 
     def profile(self, *, required=True):
         data = unwrap(self._run("whoami"))

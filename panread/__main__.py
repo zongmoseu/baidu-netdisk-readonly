@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from itertools import islice
 from pathlib import PurePosixPath
 
-from . import __version__, auth, operations, share
+from . import __version__, auth, operations, proxy, share
 from .client import DOCS, Client
 from .core import Error
 from .extract import check_format, extract
@@ -84,6 +84,11 @@ def parser():
     links = sub.add_parser("share", help="通过官方 bdpan 查看分享或先转存再下载")
     actions = links.add_subparsers(dest="action", required=True)
     share_status = actions.add_parser("status", help="检查官方 bdpan 版本及登录状态，不读取分享")
+    share_status.add_argument(
+        "--check-network",
+        action="store_true",
+        help="用只读容量查询检查连接，不显示容量或列出文件",
+    )
     listing = actions.add_parser("list", help="只列出分享内容")
     download = actions.add_parser("download", help="预览选中文件，确认后转存到网盘并下载到电脑")
     resume = actions.add_parser("resume", help="检查已提交任务并补齐本机文件，不会重复转存")
@@ -104,7 +109,18 @@ def parser():
         command.add_argument(
             "--out", required=True, help="已存在的本机文件夹，结果放入独立子目录"
         )
-    commands.extend([share_status, listing, download, resume])
+    for command in (share_status, listing, download, resume):
+        command.add_argument(
+            "--proxy",
+            metavar="URL|auto|direct",
+            help="自动检测、直连或指定 HTTP / SOCKS5 地址。请勿在参数中写口令",
+        )
+        command.add_argument(
+            "--proxy-mode",
+            choices=proxy.MODES,
+            help="auto 自动选择，env 使用环境变量，proxychains 使用外部 proxychains4",
+        )
+        commands.append(command)
     for name, label in [
         ("mkdir", "新建一个目录"),
         ("cp", "复制到完整目标路径"),

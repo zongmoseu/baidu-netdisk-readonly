@@ -60,6 +60,7 @@ print(json.dumps(obj))
                 "HOME": str(home),
                 "PATH": os.path.dirname(sys.executable) + os.pathsep + os.defpath,
                 "PANREAD_BDPAN": str(cli),
+                "PANREAD_PROXY": "direct",
                 "PYTHONUTF8": "1",
             }
             message = "链接：https://pan.baidu.com/s/" + "1Example 提取码：z0A1"

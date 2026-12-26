@@ -232,7 +232,12 @@ class ShareCommands(unittest.TestCase):
         self.fake = FakeBaidu()
         for mock in (
             patch.object(Path, "home", return_value=self.home),
-            patch.dict(os.environ, PANREAD_BDPAN=sys.executable),
+            patch.dict(
+                os.environ,
+                PANREAD_BDPAN=sys.executable,
+                PANREAD_PROXY="direct",
+                PANREAD_PROXY_MODE="auto",
+            ),
             patch("panread.bdpan.subprocess.run", side_effect=self.fake),
         ):
             mock.start()

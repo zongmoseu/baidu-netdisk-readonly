@@ -6,7 +6,7 @@ import shutil
 import sys
 from urllib.parse import parse_qs, urlsplit
 
-from . import approval
+from . import approval, proxy
 from .bdpan import APP, DISPLAY, MAX_ITEMS, Bdpan, Rejected
 from .core import Error, relative
 from .share_files import Checkpoint, output_root, save_one
@@ -210,18 +210,19 @@ def plan_download(provider, profile, link, entries, folder, pick, all_items, out
 
 
 def run(args):
+    route = proxy.resolve(args.proxy, args.proxy_mode)
     if args.action == "status":
-        return Bdpan().status()
+        return Bdpan(route).status(args.check_network)
     if args.action == "resume":
         root = output_root(args.out, args.resume_id)
-        provider = Bdpan()
+        provider = Bdpan(route)
         record = Checkpoint(args.resume_id, root, provider.profile())
         expected, checks = record.load()
         return fetch(provider, record, args.resume_id, expected, checks)
     if getattr(args, "apply", None) is not None:
         approval.ticket_path(args.apply)
     link = read_link(args.link, args.ask_code)
-    provider = Bdpan()
+    provider = Bdpan(route)
     profile = provider.profile()
     entries = browse(provider, link, args.folder)
     if args.action == "list":
