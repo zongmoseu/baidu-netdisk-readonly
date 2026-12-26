@@ -3,16 +3,15 @@
 import hashlib
 import html
 import json
-import os
 import re
 import secrets
-import stat
 import sys
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import PurePosixPath
 from urllib.parse import parse_qs
 
+from . import local
 from .auth import LocalServer, session_file
 from .core import Error
 
@@ -39,7 +38,7 @@ def issue(code, details):
     """Only the fingerprint and expiration time are kept, never source links or tokens."""
     path = ticket_path(code)
     now = int(time.time())
-    for old in path.parent.glob("plan-*"):
+    for old in local.native(path.parent).glob("plan-*"):
         if IDENTIFIER.fullmatch(old.name[5:]):
             try:
                 if old.lstat().st_mtime < now - LIFETIME - 60:
@@ -47,44 +46,23 @@ def issue(code, details):
             except OSError:
                 pass
     expires = now + LIFETIME
-    with path.open("x", encoding="ascii") as handle:
-        os.fchmod(handle.fileno(), 0o600)
-        json.dump({"expires": expires, "digest": fingerprint(details)}, handle)
+    value = {"expires": expires, "digest": fingerprint(details)}
+    local.write_new(path, json.dumps(value).encode("ascii"))
     return {"status": "preview", "plan_id": code, "expires_at_unix": expires}
 
 
 def check(code, details, *, consume=False):
     path = ticket_path(code)
-    # State is POSIX-only. Import after ticket_path enforces that boundary.
-    import fcntl
-
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            if consume:
-                # Hold the lock through unlink. An already-open descriptor may outlive
-                # the directory entry, so verify the inode again under the lock.
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            info = os.fstat(fd)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.getuid()
-                or info.st_mode & 0o077
-                or info.st_size > 256
-                or info.st_nlink != 1
-                or not os.path.samestat(info, path.lstat())
-            ):
-                raise Error("无法安全读取本机预览记录。")
-            value = json.loads(os.read(fd, 256))
+        with local.regular_file(path, private=True, exclusive=consume) as stream:
+            value = json.loads(local.bounded_read(stream, 256))
             now = time.time()
             if not now < value["expires"] <= now + LIFETIME + 1:
                 raise Error("预览编号已过期，请重新预览。")
             if not secrets.compare_digest(value["digest"], fingerprint(details)):
                 raise Error("登录、参数、文件或目录已变化，未执行。")
             if consume:
-                path.unlink()
-        finally:
-            os.close(fd)
+                local.discard(stream, path)
     except (OSError, ValueError, KeyError, TypeError):
         raise Error("找不到有效的本机预览记录，编号可能已使用。") from None
 
@@ -169,8 +147,11 @@ def confirmation_server(display, name):
                 or not self.local()
                 or self.headers.get_all("Origin") != [self.server.origin]
                 or self.headers.get_content_type() != "application/x-www-form-urlencoded"
+                or len(self.headers.get_all("Content-Length", [])) != 1
+                or "Transfer-Encoding" in self.headers
                 or self.server.decision is not None
             ):
+                self.server.discard_form(self)
                 return self.send(403)
             try:
                 length = int(self.headers.get("Content-Length", 0))

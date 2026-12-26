@@ -1,12 +1,14 @@
 """Download selected Baidu shares via an explicitly approved bdpan transfer."""
 
 import getpass
+import os
 import re
 import shutil
 import sys
+from contextlib import contextmanager
 from urllib.parse import parse_qs, urlsplit
 
-from . import approval, proxy
+from . import approval, local, proxy
 from .bdpan import APP, DISPLAY, MAX_ITEMS, Bdpan, Rejected
 from .core import Error, relative
 from .share_files import Checkpoint, output_root, save_one
@@ -45,6 +47,20 @@ def read_link(value, ask_code=False):
     if value == "-":
         if sys.stdin.isatty():
             value = getpass.getpass("请粘贴单行分享消息并按回车（输入隐藏）：")
+        elif local.WINDOWS and hasattr(sys.stdin, "buffer"):
+            raw = sys.stdin.buffer.read(4 * 65536 + 4)
+            if len(raw) > 4 * 65536 + 2:
+                raise Error("分享消息太长。")
+            try:
+                if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                    value = raw.decode("utf-16")
+                else:
+                    value = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                try:
+                    value = raw.decode("gb18030")
+                except UnicodeDecodeError:
+                    raise Error("分享消息编码无效。请使用 UTF-8。") from None
         else:
             value = sys.stdin.read(65537)
     supplied = getpass.getpass("提取码（输入隐藏）：") if ask_code else ""
@@ -81,6 +97,7 @@ def inventory(provider, link, items):
     while waiting:
         prefix, group = waiting.pop()
         for entry in group:
+            local.check_name(entry.name)
             name = relative(prefix + entry.name)
             if name in result or entry.remote in seen or name.count("/") > 64:
                 raise Error("分享目录重复或层级过深，请缩小范围。")
@@ -122,6 +139,22 @@ def pending(record, code, message, *, submitted=False):
     }
 
 
+class Interrupted(KeyboardInterrupt):
+    """An interrupt after a recoverable checkpoint has been established."""
+
+    def __init__(self, record, code):
+        self.report = pending(record, code, "任务已中断，结果未确认。")
+
+
+@contextmanager
+def active_download(record, code, manifest=None, checks=None):
+    with record.locked(manifest, checks) as state:
+        try:
+            yield state
+        except KeyboardInterrupt:
+            raise Interrupted(record, code) from None
+
+
 def fetch(provider, record, code, expected, checks):
     stage = APP + record.root.name
     results = []
@@ -158,11 +191,11 @@ def plan_download(provider, profile, link, entries, folder, pick, all_items, out
         }
     code = approval.new_id() if apply is None else apply
     root = output_root(out, code)
-    if root.exists() or root.is_symlink():
+    if os.path.lexists(local.native(root)):
         raise Error("本机目标已存在，未转存。若之前已提交，请用 share resume。")
     entries = inventory(provider, link, selected)
     counts = totals(entries)
-    if shutil.disk_usage(root.parent).free < counts["bytes"]:
+    if shutil.disk_usage(local.native(root.parent)).free < counts["bytes"]:
         raise Error("本机可用空间不足，未转存。")
     view = {
         "operation": "share_download",
@@ -172,7 +205,7 @@ def plan_download(provider, profile, link, entries, folder, pick, all_items, out
         **places(root),
         "message": "将通过当前 bdpan 账号先转存再下载。网盘会保留副本，下载完不会自动删除。",
     }
-    parent = root.parent.stat()
+    parent = local.native(root.parent).stat()
     details = {
         "view": view,
         "profile": profile,
@@ -188,25 +221,32 @@ def plan_download(provider, profile, link, entries, folder, pick, all_items, out
     checks = {approval.fingerprint(path): item.md5 for path, item in entries.items() if item.md5}
     expected = manifest(entries)
     record = Checkpoint(code, root, profile)
-    approval.check(code, details, consume=True)
-    record.start(expected, checks)
-    try:
-        submitted, task = provider.transfer(link, [e.fid for e in selected], APP + root.name)
-    except Rejected as exc:
-        record.complete()
+    with local.guard_directory(root.parent, writable=True):
+        if not os.path.samestat(parent, local.native(root.parent).stat()):
+            raise Error("本机下载目录已变化，请重新预览。")
+        approval.check(code, details, consume=True)
+        with active_download(record, code, expected, checks):
+            try:
+                submitted, task = provider.transfer(
+                    link, [e.fid for e in selected], APP + root.name
+                )
+            except Rejected as exc:
+                record.complete()
+                failure = {"status": "failed", "message": str(exc)}
+            except Error as exc:
+                return pending(record, code, str(exc))
+            else:
+                if submitted:
+                    report = pending(record, code, "转存已提交，尚未确认完成。", submitted=True)
+                    if task:
+                        report["task_id"] = task
+                    return report
+                return fetch(provider, record, code, expected, checks)
         try:
-            root.rmdir()
+            local.native(root).rmdir()
         except OSError:
             pass
-        return {"status": "failed", "message": str(exc)}
-    except Error as exc:
-        return pending(record, code, str(exc))
-    if submitted:
-        report = pending(record, code, "转存已提交，尚未确认完成。", submitted=True)
-        if task:
-            report["task_id"] = task
-        return report
-    return fetch(provider, record, code, expected, checks)
+        return failure
 
 
 def run(args):
@@ -217,8 +257,8 @@ def run(args):
         root = output_root(args.out, args.resume_id)
         provider = Bdpan(route)
         record = Checkpoint(args.resume_id, root, provider.profile())
-        expected, checks = record.load()
-        return fetch(provider, record, args.resume_id, expected, checks)
+        with active_download(record, args.resume_id) as (expected, checks):
+            return fetch(provider, record, args.resume_id, expected, checks)
     if getattr(args, "apply", None) is not None:
         approval.ticket_path(args.apply)
     link = read_link(args.link, args.ask_code)

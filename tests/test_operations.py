@@ -13,6 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from fs_fixtures import assert_private, file_link, make_public
+
 from panread import approval, auth, operations
 from panread.__main__ import main
 from panread.core import Entry, Error, Session
@@ -111,9 +113,9 @@ class ManagementTests(unittest.TestCase):
         )
 
     def test_read_only_existing_session(self):
-        value = json.loads(auth.session_file().read_text())
+        value = vars(self.cloud.session).copy()
         del value["allow_write"]
-        auth.session_file().write_text(json.dumps(value))
+        auth.session_file().write_bytes(auth.encode_session(value))
         self.cloud.session = auth.load_session()
         self.assertFalse(self.cloud.session.allow_write)
         report = operations.run(self.cloud, "mkdir", target="safe")
@@ -232,7 +234,7 @@ class ManagementTests(unittest.TestCase):
         code = approval.new_id()
         issued = approval.issue(code, details)
         path = approval.ticket_path(code)
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        assert_private(self, path)
         self.assertNotIn("sample", path.read_text())
         with patch("time.time", return_value=issued["expires_at_unix"]), self.assertRaises(Error):
             approval.check(code, details)
@@ -254,22 +256,23 @@ class ManagementTests(unittest.TestCase):
         code = approval.new_id()
         approval.issue(code, {})
         file = approval.ticket_path(code)
-        file.chmod(0o644)
+        make_public(file)
         with self.assertRaises(Error):
             approval.check(code, {})
         file.unlink()
-        file.symlink_to(auth.session_file())
+        file_link(file, auth.session_file())
         with self.assertRaises(Error):
             approval.check(code, {})
 
     def test_locked_plan_cannot_be_consumed_by_another_caller(self):
-        import fcntl
-
         code = approval.new_id()
         approval.issue(code, {"kind": "sample"})
         path = approval.ticket_path(code)
         with path.open("rb") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            if os.name != "nt":
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX)
             with self.assertRaises(Error):
                 approval.check(code, {"kind": "sample"}, consume=True)
             self.assertTrue(path.exists())
@@ -310,7 +313,7 @@ class ManagementTests(unittest.TestCase):
         f = self.home / "file"
         f.write_bytes(b"aa")
         link = self.home / "symlink"
-        link.symlink_to(f)
+        file_link(link, f)
         alias = self.home / "alias"
         os.link(auth.session_file(), alias)
         for path in (link, alias, auth.session_file()):

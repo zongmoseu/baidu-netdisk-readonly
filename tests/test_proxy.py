@@ -37,6 +37,7 @@ class Configuration(unittest.TestCase):
         self.env = {"HOME": str(self.tmp), "PATH": str(self.tmp), "PANREAD_BDPAN": sys.executable}
         for mock in (
             patch.dict(os.environ, self.env, clear=True),
+            patch.object(proxy, "windows_settings", return_value=None),
             patch.object(
                 proxy.request, "getproxies_macosx_sysconf", return_value={}, create=True
             ),
@@ -160,11 +161,15 @@ class Configuration(unittest.TestCase):
                 with route.invocation(["one", "two"]) as (cmd, opts):
                     self.assertEqual(cmd, ["one", "two"])
                     self.assertEqual(opts["env"]["HTTPS_PROXY"], url)
-                    self.assertEqual(opts["env"]["https_proxy"], url)
+                    if os.name == "nt":
+                        self.assertNotIn("https_proxy", opts["env"])
+                    else:
+                        self.assertEqual(opts["env"]["https_proxy"], url)
                     self.assertNotIn(TEST_PASSWORD, repr(cmd))
                 with self.assertRaises(Error):
                     proxy.resolve(mode="proxychains")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX proxy helper")
     def test_helper_selection_and_explicit_failures(self):
         with patch.dict(os.environ, HTTPS_PROXY=HTTP):
             self.assertEqual(proxy.resolve().mode, "env")
@@ -192,6 +197,7 @@ class Configuration(unittest.TestCase):
         with self.assertRaises(Error):
             proxy.resolve("auto", "proxychains")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX proxy helper")
     def test_linux_requires_explicit_graftcp_mode(self):
         (self.tmp / "graftcp").symlink_to(self.helper)
         (self.tmp / "proxychains4").symlink_to(self.helper)
@@ -206,6 +212,7 @@ class Configuration(unittest.TestCase):
                     self.assertEqual(proxy.resolve(mode="proxychains").mode, "proxychains")
                     self.assertEqual(proxy.resolve(mode="auto").mode, "env")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX proxy helper")
     def test_invalid_graftcp_never_falls_back(self):
         with patch.object(sys, "platform", "darwin"), self.assertRaisesRegex(Error, "Linux"):
             proxy.resolve(HTTP, "graftcp")
@@ -221,6 +228,7 @@ class Configuration(unittest.TestCase):
                 with patch.dict(os.environ, NO_PROXY="baidu.com"), self.assertRaises(Error):
                     proxy.resolve(HTTP, "graftcp")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX proxy helper")
     def test_graftcp_uses_one_upstream_and_no_native_proxy(self):
         with (
             patch.object(sys, "platform", "linux"),
@@ -249,6 +257,7 @@ class Configuration(unittest.TestCase):
                     self.assertNotIn("127.0.0.1", repr(argv) + repr(route.public()))
                 self.assertFalse(conf.parent.exists())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX proxy helper")
     def test_private_compatibility_config_removed_on_error(self):
         cmd = ["/fixture/cli", "ls", "/example with spaces"]
         with patch.dict(
@@ -278,6 +287,7 @@ class Configuration(unittest.TestCase):
             self.assertEqual(os.environ.copy(), before)
             self.assertFalse(file.parent.exists())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX proxy helper")
     def test_same_adapter_all_commands_and_single_submission(self):
         seen = []
 
@@ -336,6 +346,8 @@ class Diagnostics(unittest.TestCase):
             ("proxychains", "兼容"),
             ("graftcp", "graftcp"),
         ):
+            if os.name == "nt" and mode in proxy.HELPERS:
+                continue
             endpoint = proxy.parse_endpoint(HTTP) if mode != "direct" else None
             route = proxy.Route(
                 mode, "option", endpoint, sys.executable if mode in proxy.HELPERS else None
@@ -351,6 +363,7 @@ class Diagnostics(unittest.TestCase):
             self.assertNotIn("untrusted-link", str(problem.exception))
             call.assert_called_once()
 
+    @unittest.skipUnless(os.name == "posix", "POSIX proxy helper")
     def test_graftcp_failure_is_sanitized_and_not_replayed(self):
         route = proxy.Route("graftcp", "option", proxy.parse_endpoint(HTTP), sys.executable)
         result = subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"untrusted-link")
@@ -384,7 +397,11 @@ class Diagnostics(unittest.TestCase):
             self.assertNotIn("sensitive-share-data", str(problem.exception))
 
     def status(self, quota, *, check=True, logged_in=True):
-        replies = [{"version": "3.9.0"}, {"authenticated": logged_in, "uid": "test-user"}, quota]
+        replies = [
+            {"version": "3.9.0"},
+            {"authenticated": logged_in, "has_valid_token": logged_in, "uid": "test-user"},
+            quota,
+        ]
         params = ["share", "status", "--proxy", HTTP, "--proxy-mode", "env", "--json"]
         if check:
             params.append("--check-network")

@@ -21,7 +21,8 @@ class DistributionTests(unittest.TestCase):
         if not script.is_file():
             self.skipTest("No source checkout")
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp).resolve()
+            home = Path(tmp).resolve() / "下载 资料"
+            home.mkdir()
             runpy.run_path(str(script))["build"](home)
             app = home / "panread.pyz"
             cli = home / "simulated bdpan"
@@ -32,8 +33,10 @@ from pathlib import Path
 args = sys.argv[1:-2]
 assert sys.argv[-2:] == ['--json', '--no-check-update']
 def entry(folder):
-    return {'path': folder + '/demo.txt', 'fs_id': '333', 'size': 4, 'isdir': 0}
-if args == ['whoami']:
+    return {'path': folder + '/讲义 第一章 & 练习📖.txt', 'fs_id': '333', 'size': 4, 'isdir': 0}
+if args == ['version']:
+    obj = {'version': '3.9.0'}
+elif args == ['whoami']:
     obj = {'authenticated': True, 'has_valid_token': True, 'expires_at': 'test-time'}
 elif args[:2] == ['transfer', 'list']:
     obj = {'code': 0, 'items': [entry('/example')], 'has_more': False}
@@ -46,8 +49,8 @@ elif args[0] == 'ls':
     assert args[1] == Path('stage').read_text()
     obj = [entry(args[1])]
 elif args[0] == 'download':
-    assert args[1] == Path('stage').read_text() + '/demo.txt'
-    (Path(args[2]) / 'demo.txt').write_bytes(b'test')
+    assert args[1] == Path('stage').read_text() + '/讲义 第一章 & 练习📖.txt'
+    (Path(args[2]) / '讲义 第一章 & 练习📖.txt').write_bytes(b'test')
     obj = {'code': 0}
 else:
     raise AssertionError
@@ -55,7 +58,17 @@ print(json.dumps(obj))
 """,
                 encoding="utf-8",
             )
-            cli.chmod(0o700)
+            if os.name == "nt":
+                # Use a real Windows executable. Python treats each first argument as
+                # a script name. No .bat shim, shell or symlink privilege is required.
+                fixture = cli.read_text(encoding="utf-8").replace(
+                    "args = sys.argv[1:-2]", "args = [Path(sys.argv[0]).name, *sys.argv[1:-2]]"
+                )
+                for command in ("version", "whoami", "transfer", "ls", "download"):
+                    (home / command).write_text(fixture, encoding="utf-8")
+                cli = Path(sys.executable)
+            else:
+                cli.chmod(0o700)
             sandbox = {
                 "HOME": str(home),
                 "PATH": os.path.dirname(sys.executable) + os.pathsep + os.defpath,
@@ -63,6 +76,8 @@ print(json.dumps(obj))
                 "PANREAD_PROXY": "direct",
                 "PYTHONUTF8": "1",
             }
+            if os.name == "nt":
+                sandbox.update(USERPROFILE=str(home), SystemRoot=os.environ["SystemRoot"])
             message = "链接：https://pan.baidu.com/s/" + "1Example 提取码：z0A1"
 
             def call(*args, stdin=message):
@@ -71,7 +86,7 @@ print(json.dumps(obj))
                     env=sandbox,
                     cwd=home,
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
                     input=stdin,
                     timeout=20,
                 )
@@ -79,7 +94,7 @@ print(json.dumps(obj))
                 self.assertNotIn("z0A1", result.stdout + result.stderr)
                 return json.loads(result.stdout)
 
-            self.assertEqual(call("list")["items"][0]["path"], "demo.txt")
+            self.assertEqual(call("list")["items"][0]["path"], "讲义 第一章 & 练习📖.txt")
             args = ["download", "--out", "."]
             plan = call(*args)
             self.assertFalse((home / "stage").exists())
@@ -87,7 +102,9 @@ print(json.dumps(obj))
             self.assertEqual(submitted["status"], "submitted")
             saved = call("resume", submitted["resume_id"], "--out", ".", stdin="")
             self.assertEqual(saved["status"], "verified")
-            self.assertEqual((Path(saved["local_dir"]) / "demo.txt").read_bytes(), b"test")
+            self.assertEqual(
+                (Path(saved["local_dir"]) / "讲义 第一章 & 练习📖.txt").read_bytes(), b"test"
+            )
             self.assertFalse((home / ".panread/session.json").exists())
 
     def test_zipapp(self):

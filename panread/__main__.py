@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from itertools import islice
 from pathlib import PurePosixPath
 
-from . import __version__, auth, operations, proxy, share
+from . import __version__, auth, local, operations, proxy, share
 from .client import DOCS, Client
 from .core import Error
 from .extract import check_format, extract
@@ -118,7 +118,7 @@ def parser():
         command.add_argument(
             "--proxy-mode",
             choices=proxy.MODES,
-            help="auto 自动选择，env 使用环境变量，proxychains 使用 proxychains4，graftcp 仅限 Linux 并需显式启用",
+            help="auto 自动选择，env 使用环境变量。Windows 仅支持 auto 和 env。proxychains 使用 proxychains4，graftcp 仅限 Linux 并需显式启用",
         )
         commands.append(command)
     for name, label in [
@@ -255,6 +255,12 @@ def fail(message, machine):
 
 
 def main(argv=None):
+    if local.WINDOWS and argv is None:
+        # Consoles have a Unicode API. Pipes and redirected files default to an ANSI
+        # code page on Windows, which can corrupt JSON or fail on non-BMP characters.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure") and not stream.isatty():
+                stream.reconfigure(encoding="utf-8")
     argv = sys.argv[1:] if argv is None else argv
     machine = "--json" in argv
     try:
@@ -264,6 +270,9 @@ def main(argv=None):
         return 1 if result and result.get("status") in FAILURE_STATES else 0
     except Error as error:
         return fail(str(error), machine)
+    except share.Interrupted as interrupted:
+        emit(interrupted.report, machine)
+        return 130
     except KeyboardInterrupt:
         return 130
     except BrokenPipeError:

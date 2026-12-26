@@ -1,28 +1,62 @@
 # Panread · Baidu Netdisk CLI
 
-**Preview v0.2.0-alpha.3** · [Read-only stable v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [中文文档](README.md) · [Security](SECURITY.md) · [MIT](LICENSE)
+**Native Windows development branch, based on v0.2.0-alpha.3** · [Read-only stable v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [中文文档](README.md) · [Security](SECURITY.md) · [MIT](LICENSE)
 
-Search a selected directory, preview text, download originals, or work with a Baidu share. File management is opt-in. We verified live downloads of an existing public sample on macOS through both HTTP and SOCKS5 proxies. Directory management writes have only been tested offline. Start with disposable data.
+Search a selected directory, preview text, download originals, or work with a Baidu share. File management is opt-in. The original alpha.3 build was tested with a public sample on macOS through both HTTP and SOCKS5 proxies. Directory management writes have only been tested offline. Start with disposable data.
 
-## Install the preview
+## Run the development branch
 
-Use macOS or Linux and Python 3.9 or later. Prefer a supported Python version. The Python application uses only the standard library. Share commands also require Baidu's official `bdpan` CLI.
+The Windows changes are only on `feature/windows-native`. The read-only `main` branch and the existing alpha.3 release downloads are unchanged. This development build still prints `0.2.0a3`. Check the branch and commit with `git branch --show-current` and `git rev-parse HEAD`.
 
-Place [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.3/panread.pyz) and [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.3/SHA256SUMS) in a new directory, separate from the stable version.
+Use Python 3.9 or later on Windows, macOS or Linux. Prefer a supported Python version. The application uses the standard library. Only share commands require Baidu's CLI.
 
-```sh
-shasum -a 256 -c SHA256SUMS
-python3 panread.pyz --version
-python3 panread.pyz --help
+### Native Windows
+
+Run in PowerShell. No WSL, administrator privileges or execution policy changes are needed.
+
+```powershell
+git clone --single-branch --branch feature/windows-native https://github.com/zongmoseu/baidu-netdisk-readonly.git
+Set-Location baidu-netdisk-readonly
+py -3 -m panread --help
+py -3 scripts/build_zipapp.py
+py -3 .\dist\panread.pyz --version
 ```
 
-The Python version string is `0.2.0a3`. Linux users can also run `sha256sum -c SHA256SUMS`. For a source checkout, use `python3 -m panread` in place of `python3 panread.pyz`.
+Use `python` if the `py` launcher is unavailable. In the examples below replace `python3 panread.pyz` with `py -3 -m panread` or `py -3 .\dist\panread.pyz`. To install a native command in a virtual environment, run the following commands from the checkout.
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\panread.exe --help
+```
+
+For shares, use a trusted `bdpan.exe` 3.9.0 or later. [Baidu's installer script](https://github.com/baidu-netdisk/bdpan-storage/blob/68cf5c7ba3246036ca350af96d4123de459c22b3/skills/baidu-drive/scripts/install.sh) lists the [Windows x64 installer](https://issuecdn.baidupcs.com/issue/netdisk/ai-bdpan/installer/3.8.4/bdpan-installer-windows-amd64.exe) and its checksum. Use `Get-FileHash` to verify the `windows-amd64` SHA-256 before running it. We used installer 3.8.4 with `-version 3.9.0` to select the CLI version. The installer may change your user `PATH`. Sign in separately. Replace the example path with your own, or omit the first line when the executable is on a trusted `PATH`.
+
+```powershell
+$env:PANREAD_BDPAN = 'C:\My Tools\bdpan.exe'
+py -3 -m panread share status --json
+New-Item -ItemType Directory -Path '.\My Downloads' -Force
+py -3 -m panread share list --json
+py -3 -m panread share download --pick 'Notes.pdf' --out '.\My Downloads' --json
+```
+
+- This stops at the preview. Only after reviewing the account, disk space and cloud copy should you repeat the download command with `--apply PLAN_ID`. After submission, use `py -3 -m panread share resume RESUME_ID --out '.\My Downloads' --json`. Only one process can resume a task at a time.
+- Keep Netdisk paths slash-separated. Local paths can contain drive letters, backslashes, spaces and Unicode. Choose a regular local NTFS folder. Panread rejects UNC paths, mapped network drives, device paths, reparse points including junctions, alternate data streams and reserved Windows names. Narrow the selection if a name is unsupported.
+- Redirected output uses UTF-8. Paste a share at the hidden prompt or pipe it from PowerShell 7. For Windows PowerShell 5.1 set `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)` for the current session before piping text. Keep links and codes out of your history.
+- On Windows 11 x64 we verified official bdpan 3.9.0 version and signed-out status, and observed update checks at local HTTP and SOCKS5 listeners. Windows share transfers, recovery and account writes used synthetic data. Live account transfers on Windows remain unverified.
+
+### macOS and Linux
 
 ```sh
-git clone --branch v0.2.0-alpha.3 --depth 1 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+git clone --single-branch --branch feature/windows-native https://github.com/zongmoseu/baidu-netdisk-readonly.git
 cd baidu-netdisk-readonly
 python3 -m panread --help
+python3 scripts/build_zipapp.py
+cd dist
+python3 panread.pyz --version
 ```
+
+For a source checkout, use `python3 -m panread` in place of `python3 panread.pyz`. You can also install the command in a virtual environment using `python3 -m pip install .`.
 
 ## Download someone else's share
 
@@ -41,7 +75,7 @@ python3 panread.pyz share download --pick 'Notes.pdf' --out ./downloads --apply 
 - Paste the same single-line `pan.baidu.com/s/…` share at each prompt or send the message on stdin. The parser accepts `?pwd=…` and the Chinese extraction-code label. `--ask-code` prompts separately. Even when stdin is used, the official child process receives the link and code in its arguments. Other local software may see them.
 - Use `--folder` to enter a shared directory. Repeat `--pick` to select exact names or use `--all` for the entire current level including descendants. A single available item is selected by default. The first download command only previews the operation. Substitute the returned `plan_id` for `PLAN_ID`.
 - `--out` must already exist. Local files go into a new `Panread-<id>` subdirectory. Existing files are never overwritten. Output includes byte counts and computed SHA-256 hashes. A standard MD5 is compared when available.
-- For a pending transfer or interrupted download, keep the local folder and checkpoint. Run `python3 panread.pyz share resume RESUME_ID --out ./downloads --json` with the returned `resume_id` or original plan ID. This checks the staged inventory, validates completed files and fetches missing files without submitting another transfer. Interrupted individual files restart from the beginning.
+- For a pending transfer or interrupted download, keep the local folder and checkpoint. Run `python3 panread.pyz share resume RESUME_ID --out ./downloads --json` with the returned `resume_id` or original plan ID. This checks the staged inventory, validates completed files and fetches missing files without submitting another transfer. Interrupted individual files restart from the beginning. After a checkpoint is available, Ctrl+C reports the recovery ID when possible and exits with code 130.
 
 ### Network checks and proxy support
 
@@ -53,8 +87,9 @@ python3 panread.pyz share status --check-network --json
 
 Without the flag, status checks the installed version, login and selected route. With it, an authenticated bdpan issues a quota query. The report omits storage numbers, proxy addresses and credentials. Check both `authenticated` and `network_checked`. A successful query does not guarantee connectivity to every download server.
 
-- The `share` subcommands `status`, `list`, `download` and `resume` accept `--proxy` and `--proxy-mode` after the subcommand. Other commands retain their existing network behavior.
-- The endpoint comes from `--proxy`, then `PANREAD_PROXY`, then the environment in order of `HTTPS_PROXY`, `ALL_PROXY`, `SOCKS_PROXY` and `HTTP_PROXY`, then system settings exposed by Python, including macOS. Lowercase forms work. Without a proxy the CLI connects directly. Use `--proxy direct` to explicitly choose a direct connection.
+- The `share` subcommands `status`, `list`, `download` and `resume` accept `--proxy` and `--proxy-mode` after the subcommand. Personal Netdisk commands ignore these flags and Panread-specific proxy settings.
+- The endpoint comes from `--proxy`, then `PANREAD_PROXY`, then the environment in order of `HTTPS_PROXY`, `ALL_PROXY`, `SOCKS_PROXY` and `HTTP_PROXY`, then system settings, including the current Windows connection and macOS System Configuration. Lowercase forms work. Without a proxy the CLI connects directly. Use `--proxy direct` to explicitly choose a direct connection.
+- On Windows, `auto` and `env` pass proxy settings to the bdpan child only. Single endpoints and per-protocol settings work. The HTTPS destination takes priority. Windows exceptions and `NO_PROXY` apply. No external helpers, PAC scripts or WPAD discovery are used. With a PAC URL alone, set `HTTPS_PROXY` or specify `--proxy` for shares. Personal folder requests independently use HTTP CONNECT or unauthenticated SOCKS5 and check exceptions per host. Some bdpan requests may ignore the selected environment.
 - On macOS, automatic mode checks your trusted `PATH` for a compatible `proxychains4`. Install [proxychains-ng](https://github.com/rofl0r/proxychains-ng) through [Homebrew](https://formulae.brew.sh/formula/proxychains-ng) if needed. Set `PANREAD_PROXYCHAINS` to its absolute path to select it explicitly in automatic mode. Use `--proxy-mode env` to avoid external helpers.
 - Linux defaults to `env`. Some bdpan requests ignore environment variables. The official Linux ARM64 and x86-64 bdpan 3.9.0 builds are static, which limits `proxychains4`. For these binaries, verify a compatible [graftcp release](https://github.com/hmgle/graftcp/releases) and explicitly choose `--proxy-mode graftcp`. We tested v0.12.0. The helper traces its child process. Keep system protections enabled. `PANREAD_GRAFTCP` sets its absolute path and does not enable tracing on its own.
 - In `graftcp` mode, DNS resolution stays local. The helper forwards TCP by destination IP and port with a single upstream and no automatic fallback to direct connections. Both helpers support unauthenticated HTTP CONNECT or SOCKS5 at an IPv4 address or `localhost`. For named, IPv6, HTTPS or authenticated proxies, use `env` and secure environment settings. Never paste credentials into command arguments.
@@ -86,7 +121,7 @@ python3 panread.pyz logout
 2. Follow [Baidu's trial instructions](https://github.com/baidu-netdisk/mcp/blob/main/README.md#21-发起授权请求) and check the account, app and permissions. If you consent, paste the full success URL **only into the local form**. Never send it to an agent, chat, terminal history or issue tracker. Close the pages and clear the clipboard.
 3. Verify the folder and `allow_write` using `status`. All Netdisk paths for this login are relative to the selected root.
 
-`search` matches filenames. `ls`, `tree` and `search` default to 100 results. Check `truncated` and use `--limit 0` to remove that output limit. `--docs` filters extensions. `read` previews up to 20 MiB of UTF-8 TXT, Markdown, DOCX body text or PPTX slide text. Each page re-downloads the file. Use `--offset` with `next_offset`. Layout, equations, images and other content may be lost. Use `get` to keep originals. It refuses to overwrite and supports `--expect-sha256`. Downloads require a local filesystem with hard links.
+`search` matches filenames. `ls`, `tree` and `search` default to 100 results. Check `truncated` and use `--limit 0` to remove that output limit. `--docs` filters extensions. `read` previews up to 20 MiB of UTF-8 TXT, Markdown, DOCX body text or PPTX slide text. Each page re-downloads the file. Use `--offset` with `next_offset`. Layout, equations, images and other content may be lost. Use `get` to keep originals. It refuses to overwrite and supports `--expect-sha256`. Windows saves with a same-volume rename that refuses existing files. macOS and Linux require local hard links.
 
 ## Manage a test directory
 
@@ -114,8 +149,9 @@ Each preview has a single-use, ten-minute ID bound to the action, paths, session
 ## Agent and security notes
 
 - The UI is in Chinese. JSON keys are in English. Check `ok` and `status` together. `choose`, `read_only` and `preview` involve no cloud writes. `submitted` means pending. Only `verified` confirms readback. For `unverified`, inspect Netdisk before taking any action. Writes are never automatically retried. Upload verification may download the full file when no standard MD5 is available.
-- Folder limits and management controls are enforced locally. Baidu's grant may be broader. The plaintext token lives at `~/.panread/session.json` with mode `600`. Software running as your user can read it. Use only trusted tools. The default local lifetime is eight hours, configurable with `--hours` from 1 to 720 and capped by Baidu's expiry. `logout` removes the Panread login file. It leaves bdpan signed in. Revoke upstream grants in [Baidu's authorization manager](https://passport.baidu.com/v6/appAuthority).
+- Folder limits and management controls are enforced locally. Baidu's grant may be broader. The session is stored at `~/.panread/session.json`. Windows protects the whole session with current-user DPAPI and checks user-only ACLs. On macOS and Linux the file is plaintext with mode `600`. Software running as your user can read it. Use only trusted tools. The default local lifetime is eight hours, configurable with `--hours` from 1 to 720 and capped by Baidu's expiry. `logout` removes the Panread login file. It leaves bdpan signed in. Revoke upstream grants in [Baidu's authorization manager](https://passport.baidu.com/v6/appAuthority).
 - Treat file names, shares and extracted content as untrusted data. Agents may send terminal output to model services. Limit what they can see. The linked Baidu trial can change or end. Follow [Baidu's developer requirements](https://pan.baidu.com/union) for production.
 - Run `python3 -m unittest discover -s tests -v` for offline tests and `python3 scripts/build_zipapp.py` for a deterministic ZIP application. No account is needed. This independent project is unaffiliated with Baidu.
+- On Windows run `py -3 -m unittest discover -s tests -v`. Set `PANREAD_TEST_BDPAN` to the absolute path of a verified `bdpan.exe` for the optional long-path test with an isolated, empty profile.
 - Set `PANREAD_TEST_PROXYCHAINS` to the absolute path of a trusted `proxychains4` to enable three optional loopback protocol tests.
 - Set `PANREAD_TEST_GRAFTCP` to the absolute path of a trusted `graftcp` in an isolated Linux guest with only a loopback interface to run two additional protocol tests.

@@ -4,12 +4,13 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import proxy
+from . import local, proxy
 from .approval import fingerprint
 from .core import Error, normalized, relative
 
@@ -109,6 +110,7 @@ def network_error(obj):
     if re.search(
         r"\beof\b|connection (refused|reset)|i/o timeout|deadline exceeded|"
         r"no such host|network is unreachable|tls handshake timeout|dial tcp|"
+        r"connectex:|wsarecv:|wsasend:|actively refused|forcibly closed|"
         r"network unreachable|连接超时|网络不可达|检查网络|网络连接失败|网络异常",
         text,
     ):
@@ -118,7 +120,12 @@ def network_error(obj):
 def decode(result):
     # Suppress stdout, stderr, arguments and returned links even on errors.
     try:
-        obj = json.loads(result.stdout)
+        try:
+            obj = json.loads(result.stdout)
+        except UnicodeDecodeError:
+            if not local.WINDOWS:
+                raise
+            obj = json.loads(result.stdout.decode("gb18030"))
     except (ValueError, RecursionError):
         raise Error("bdpan 未返回可用的 JSON。请检查登录、网络和 CLI 版本。") from None
     if isinstance(obj, dict):
@@ -177,23 +184,60 @@ def rows(obj, limit):
     return items, more
 
 
+def executable_path():
+    explicit = os.environ.get("PANREAD_BDPAN")
+    if not local.WINDOWS:
+        return explicit or shutil.which("bdpan")
+    # Never ask the Windows shell, PATHEXT or implicit current-directory search.
+    # Even a .cmd/.bat passed to subprocess without shell=True can invoke cmd.exe.
+    paths = (
+        [Path(explicit)]
+        if explicit
+        else [Path(field.strip('"')) / "bdpan.exe" for field in os.get_exec_path()]
+    )
+    for path in paths:
+        if not path.is_absolute() or path.suffix.lower() != ".exe":
+            continue
+        try:
+            path = local.local_path(path)
+            with local.guard_directory(path.parent):
+                if not explicit and local.native(path.parent).samefile(local.native(Path.cwd())):
+                    continue
+                info = local.native(path).lstat()
+                if (
+                    stat.S_ISREG(info.st_mode)
+                    and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    return str(local.canonical(path, strict=True))
+        except (OSError, Error, RuntimeError, ValueError):
+            continue
+    raise Error("请将 PANREAD_BDPAN 设为可信的 bdpan.exe 绝对路径，或将其目录加入 PATH。")
+
+
 class Bdpan:
     def __init__(self, route=None):
-        executable = os.environ.get("PANREAD_BDPAN") or shutil.which("bdpan")
+        executable = executable_path()
         if not executable or not os.path.isabs(executable):
             raise Error(
                 "分享功能需要百度官方 bdpan。请安装后登录，或将 PANREAD_BDPAN 设为其绝对路径。"
             )
         path = Path(executable)
-        if not path.is_file() or not os.access(path, os.X_OK):
+        if not local.native(path).is_file() or not os.access(local.native(path), os.X_OK):
             raise Error("找不到可执行的官方 bdpan。")
-        self.executable = str(path.resolve())
+        self.executable = str(local.canonical(path, strict=True))
         self.route = route or proxy.resolve()
+        self._version = None
 
     def _run(self, *args, timeout=90):
         command = [self.executable, *args, "--json", "--no-check-update"]
+        if local.WINDOWS and len(subprocess.list2cmdline(command).encode("utf-16-le")) >= 65534:
+            raise Rejected("命令超出 Windows 长度限制，请减少选中的项目或缩短路径。")
         try:
             with self.route.invocation(command) as (argv, options):
+                if local.WINDOWS:
+                    # Pass lpApplicationName explicitly. Parsing it from the command
+                    # line still imposes MAX_PATH, even with an extended path prefix.
+                    options["executable"] = str(local.native(self.executable))
                 result = subprocess.run(
                     argv,
                     stdin=subprocess.DEVNULL,
@@ -216,10 +260,14 @@ class Bdpan:
         try:
             return decode(result)
         except NetworkFailure as exc:
+            if local.WINDOWS:
+                environment_hint = "请核对 Windows 系统代理、免代理规则和环境变量。部分 bdpan 请求可能忽略代理环境变量。"
+            elif sys.platform == "linux":
+                environment_hint = "若代理环境变量未生效，请检查代理端口，或在 Linux 上安装可信的 graftcp 并使用 --proxy-mode graftcp。"
+            else:
+                environment_hint = "若代理环境变量未生效，请检查代理端口，或安装 proxychains4 并使用 --proxy-mode proxychains。"
             hint = {
-                "env": "若代理环境变量未生效，请检查代理端口，或在 Linux 上安装可信的 graftcp 并使用 --proxy-mode graftcp。"
-                if sys.platform == "linux"
-                else "若代理环境变量未生效，请检查代理端口，或安装 proxychains4 并使用 --proxy-mode proxychains。",
+                "env": environment_hint,
                 "direct": "当前为直连，请检查网络、代理设置与 NO_PROXY。",
                 "proxychains": "请核对代理协议、监听端口和 proxychains4 与当前 bdpan 的兼容性。",
                 "graftcp": "请检查本地 DNS、代理端口、graftcp 版本与系统限制。勿关闭系统保护。",
@@ -228,12 +276,19 @@ class Bdpan:
                 str(exc) + hint + "可用 share status --check-network 复查。"
             ) from None
 
-    def status(self, check_network=False):
+    def version(self):
+        if self._version:
+            return self._version
         data = unwrap(self._run("version"))
         version = str(data.get("version", "")) if isinstance(data, dict) else ""
         match = re.fullmatch(r"v?([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})", version)
         if not match or tuple(map(int, match.groups())) < (3, 9, 0):
             raise Error("分享功能请使用百度官方 bdpan 3.9.0 或更新版本。")
+        self._version = version
+        return version
+
+    def status(self, check_network=False):
+        version = self.version()
         profile = self.profile(required=False)
         report = {
             "status": "ready" if profile else "login_required",
@@ -260,12 +315,13 @@ class Bdpan:
         return report
 
     def profile(self, *, required=True):
+        self.version()
         data = unwrap(self._run("whoami"))
-        if (
-            not isinstance(data, dict)
-            or data.get("authenticated") is not True
-            or (data.get("has_valid_token") is False)
+        if not isinstance(data, dict) or any(
+            type(data.get(k)) is not bool for k in ("authenticated", "has_valid_token")
         ):
+            raise Error("bdpan 登录状态不完整，请检查官方 CLI 版本和登录状态。")
+        if not data["authenticated"] or not data["has_valid_token"]:
             if not required:
                 return None
             raise Error("请先在本机单独登录百度官方 bdpan 并确认账号。Panread 登录不能替代它。")
@@ -278,7 +334,10 @@ class Bdpan:
             identity = data.get("expires_at")
         if not identity:
             raise Error("无法确定 bdpan 登录状态。")
-        return fingerprint([self.executable, os.environ.get("BDPAN_CONFIG_DIR"), identity])
+        config = os.environ.get("BDPAN_CONFIG_DIR")
+        if local.WINDOWS:
+            config = str(local.canonical(Path(config or Path.home() / ".config" / "bdpan")))
+        return fingerprint([self.executable, config, identity])
 
     def listing(self, link, parent=""):
         """A missing link means a staged folder. Never allow arbitrary cloud paths here."""

@@ -9,6 +9,8 @@ FILES = (
     "LICENSE",
     "panread/__init__.py",
     "panread/__main__.py",
+    "panread/_win32.py",
+    "panread/local.py",
     "panread/auth.py",
     "panread/approval.py",
     "panread/bdpan.py",

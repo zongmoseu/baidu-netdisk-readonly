@@ -2,11 +2,14 @@
 
 import json
 import re
+import socket
 import ssl
 import time
 from contextlib import closing
+from http.client import HTTPSConnection
 from urllib import error, parse, request
 
+from . import local, proxy
 from .core import Error
 
 ROUTES = {"list": "file", "search": "file", "listall": "multimedia", "filemetas": "multimedia"}
@@ -19,6 +22,78 @@ REDIRECTS = (301, 302, 303, 307, 308)
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+def _socks_socket(endpoint, address, timeout, source_address):
+    """Negotiate an unauthenticated SOCKS5 tunnel, then hand it back to HTTPSConnection."""
+    proxy_url = parse.urlsplit(endpoint.url)
+    host, port = address
+    name = host.encode("ascii")
+    if not 1 <= len(name) <= 255 or port != 443:
+        raise Error("SOCKS5 目标无效。")
+    sock = socket.create_connection((proxy_url.hostname, endpoint.port), timeout, source_address)
+
+    def read(count):
+        data = b""
+        while len(data) < count:
+            block = sock.recv(count - len(data))
+            if not block:
+                raise OSError("Incomplete SOCKS5 response")
+            data += block
+        return data
+
+    try:
+        sock.sendall(b"\x05\x01\x00")
+        if read(2) != b"\x05\x00":
+            raise Error("目录登录和个人网盘需要免认证的 SOCKS5 代理。")
+        sock.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+        if read(3) != b"\x05\x00\x00":
+            raise Error("SOCKS5 代理未能连接到百度网盘。")
+        kind = read(1)[0]
+        length = read(1)[0] if kind == 3 else {1: 4, 4: 16}.get(kind)
+        if not length:
+            raise Error("SOCKS5 代理响应无效。")
+        read(length + 2)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+class WindowsHTTPS(request.HTTPSHandler):
+    """Apply per-host exceptions to scoped requests, independently of share options."""
+
+    def https_open(self, req):
+        settings = proxy.windows_settings()
+        host = parse.urlsplit(req.full_url).hostname
+        if proxy.windows_excluded(host, settings):
+            return super().https_open(req)
+        value, _ = proxy.discover(settings)
+        if not value:
+            return super().https_open(req)
+        endpoint = proxy.parse_endpoint(value, inherited=True)
+        if endpoint.scheme == "http":
+            request.ProxyHandler({}).proxy_open(req, endpoint.url, "https")
+            return super().https_open(req)
+        if endpoint.scheme != "socks5" or endpoint.authenticated:
+            raise Error("Windows 目录登录和个人网盘请使用 HTTP CONNECT 或免认证 SOCKS5 代理。")
+
+        def connection(host, **kwargs):
+            conn = HTTPSConnection(host, **kwargs)
+            # Override TCP setup only. Keep the original hostname, SNI and certificate checks.
+            conn._create_connection = lambda *args: _socks_socket(endpoint, *args)
+            return conn
+
+        return self.do_open(connection, req, context=self._context)
+
+
+def https_opener():
+    context = ssl.create_default_context()
+    if local.WINDOWS:
+        return request.build_opener(
+            NoRedirect(), request.ProxyHandler({}), WindowsHTTPS(context=context)
+        )
+    return request.build_opener(NoRedirect(), request.HTTPSHandler(context=context))
 
 
 class Retry(Error):
@@ -69,9 +144,7 @@ def secure_url(raw, *, first=False):
 class Transport:
     def __init__(self, token):
         self._token = token
-        self._opener = request.build_opener(
-            NoRedirect(), request.HTTPSHandler(context=ssl.create_default_context())
-        )
+        self._opener = https_opener()
 
     def _open(self, target, media=False):
         # Check the final URL again at the only point where network I/O is performed.

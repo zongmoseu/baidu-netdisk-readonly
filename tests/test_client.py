@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
+from fs_fixtures import assert_private, directory_link
+
 from panread import client, core, transport
 from panread.core import Error, Session
 from panread.transport import Transport
@@ -130,8 +132,14 @@ class FileTests(unittest.TestCase):
         self.assertTrue(result["md5_verified"] and result["sha256_verified"])
         self.assertEqual(result["sha256"], digest)
         self.assertEqual(self.target.read_bytes(), SAMPLE)
-        self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
+        assert_private(self, self.target)
         self.assertNotIn(DIRECT, str(result))
+
+    def test_upload_readback_uses_binary_null_sink(self):
+        self.prepare()
+        entry = self.client.lookup(FILE)
+        self.client.verify_content(entry, hashlib.sha256(SAMPLE).hexdigest())
+        self.http.stream.assert_called_once_with(DIRECT)
 
     def test_opaque_server_digest_not_reported_as_verified(self):
         self.prepare(md5="not-a-hex-digest")
@@ -168,7 +176,10 @@ class FileTests(unittest.TestCase):
 
     def test_refuse_symlink(self):
         target = self.folder / "missing"
-        self.target.symlink_to(target)
+        if os.name == "nt":
+            directory_link(self.target, self.folder)
+        else:
+            self.target.symlink_to(target)
         self.prepare()
         with self.assertRaises(Error):
             self.client.get(FILE, self.folder)
@@ -176,13 +187,14 @@ class FileTests(unittest.TestCase):
 
     def test_name_appears_mid_download(self):
         self.prepare()
-        link = os.link
+        method = "rename" if os.name == "nt" else "link"
+        link = getattr(os, method)
 
         def competing_writer(src, dst):
             Path(dst).write_bytes(b"other file")
             return link(src, dst)
 
-        with patch("panread.client.os.link", competing_writer), self.assertRaises(Error):
+        with patch.object(os, method, competing_writer), self.assertRaises(Error):
             self.client.get(FILE, self.folder)
         self.assertEqual(self.target.read_bytes(), b"other file")
 

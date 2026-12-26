@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib import request
 from urllib.parse import urlsplit
 
+from . import local
 from .core import Error
 
 HELPERS = {
@@ -88,7 +89,68 @@ def parse_endpoint(value, *, inherited=False):
         raise Error(INVALID) from None
 
 
-def discover():
+def windows_settings():
+    if not local.WINDOWS:
+        return None
+    from ._win32 import proxy_config
+
+    return proxy_config()
+
+
+def windows_endpoint(settings):
+    """Windows protocol keys describe the destination, not the proxy's TLS scheme."""
+    server, _, has_pac = settings
+    proxies = {}
+    for item in server.split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        key, sep, value = item.partition("=")
+        if not sep:
+            key, value = "default", item
+        key = key.strip().lower()
+        if key in ("https", "http", "socks", "default"):
+            if not value.strip() or key in proxies:
+                raise Error(INVALID)
+            proxies[key] = value.strip()
+    for key in ("https", "default", "socks", "http"):
+        if key in proxies:
+            value = proxies[key]
+            if key == "socks" and "://" not in value:
+                return "socks5://" + value
+            return re.sub(r"^socks://", "socks5://", value, flags=re.I)
+    if has_pac:
+        raise Error("Windows 使用 PAC 脚本。请配置 HTTPS_PROXY，分享命令也可明确指定 --proxy。")
+    return None
+
+
+def windows_bypass(host, exceptions):
+    for pattern in exceptions.lower().split(";"):
+        pattern = pattern.strip()
+        if not pattern or pattern.startswith("<"):
+            continue  # <local> matches unqualified hosts only.
+        pattern = re.sub(r"^https://", "", pattern).rstrip("/")
+        if pattern.endswith(":443"):
+            pattern = pattern[:-4]
+        if pattern.startswith("."):
+            pattern = "*" + pattern
+        regex = re.escape(pattern).replace(r"\*", ".*").replace(r"\?", ".")
+        if re.fullmatch(regex, host):
+            return True
+    return False
+
+
+def windows_excluded(host, settings):
+    no_proxy = request.getproxies_environment().get("no", "")
+    return (
+        windows_bypass(host, settings[1])
+        or windows_bypass(host, no_proxy.replace(",", ";"))
+        or request.proxy_bypass_environment(host)
+        or request.proxy_bypass_environment(host + ":443")
+    )
+
+
+def discover(settings=None):
     """Respect standard environment precedence and the host's proxy exceptions."""
     env = request.getproxies_environment()
     for key in ("https", "all", "socks", "http"):
@@ -99,6 +161,9 @@ def discover():
             if key == "socks" and value.startswith("socks://"):
                 value = "socks5://" + value[len("socks://") :]
             return value, "environment"
+    if settings is not None:
+        endpoint = windows_endpoint(settings)
+        return (endpoint, "system") if endpoint else (None, "none")
     # On macOS urllib consults System Configuration. Some Python releases
     # suppress this fallback when only NO_PROXY is set.
     system = getattr(request, "getproxies_macosx_sysconf", request.getproxies)()
@@ -111,9 +176,22 @@ def discover():
     return None, "none"
 
 
-def bypass():
+def bypass(settings=None):
     # The helper routes an entire child, so it cannot express per-URL exceptions.
-    if any(request.proxy_bypass(host) or request.proxy_bypass(host + ":443") for host in TARGETS):
+    if settings is not None:
+        hosts = (
+            *TARGETS,
+            "pcs.baidu.com",
+            "openapi.baidu.com",
+            "d.baidupcs.com",
+            "d.baidubce.com",
+            "d.baiducontent.com",
+        )
+        if any(windows_excluded(host, settings) for host in hosts):
+            return True
+    elif any(
+        request.proxy_bypass(host) or request.proxy_bypass(host + ":443") for host in TARGETS
+    ):
         return True
     for item in request.getproxies_environment().get("no", "").split(","):
         entry = item.strip().lower()
@@ -175,19 +253,29 @@ class Route:
     @contextmanager
     def invocation(self, command):
         """Keep proxy settings private to this child. No shell or global config."""
-        env = {k: v for k, v in os.environ.items() if k.lower() not in PROXY_KEYS}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k.lower() not in PROXY_KEYS and not k.upper().startswith("PANREAD_")
+        }
         p = self.endpoint
         if self.mode in ("direct", "graftcp"):
             # graftcp handles TCP itself. Native proxy settings would send
             # the process to the proxy a second time, especially on a LAN.
-            env["NO_PROXY"] = env["no_proxy"] = "*"
+            env["NO_PROXY"] = "*"
+            if not local.WINDOWS:
+                env["no_proxy"] = "*"
         else:
             # Native Go transports that understand the environment still get
             # the selected proxy. Exempt the proxy itself from the helper below.
             url = f"{p.scheme}://{p.address}:{p.port}" if self.helper else p.url
             for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-                env[name] = env[name.lower()] = url
+                env[name] = url
+                if not local.WINDOWS:  # Win32 environment keys are case insensitive.
+                    env[name.lower()] = url
         if self.mode not in HELPERS:
+            if local.WINDOWS and env.get("BDPAN_CONFIG_DIR"):
+                env["BDPAN_CONFIG_DIR"] = str(local.local_path(env["BDPAN_CONFIG_DIR"]))
             yield command, {"env": env}
             return
         # A clean working directory prevents loading a library/config from a
@@ -237,22 +325,27 @@ def resolve(proxy=None, mode=None):
         if mode in HELPERS:
             raise Error(f"直连和强制 {mode} 模式不能同时使用。")
         return Route("direct", source)
+    settings = windows_settings()
     inherited = proxy == "auto"
     if inherited:
-        proxy, source = discover()
-        if proxy and bypass():
+        proxy, source = discover(settings)
+        if proxy and bypass(settings):
             proxy, source = None, "bypass"
         if not proxy:
             if mode in HELPERS:
                 raise Error("没有可用的代理或目标命中了免代理规则。请检查代理和 NO_PROXY。")
             return Route("direct", source)
-    elif bypass():
+    elif bypass(settings):
         raise Error(
             "百度网盘命中了免代理规则。请核对 NO_PROXY 和系统例外，或选择 --proxy direct。"
         )
     endpoint = parse_endpoint(proxy, inherited=inherited)
     # The official Linux builds of bdpan 3.9.0 are static. Do not suggest
     # that a preloader on PATH can handle them. Tracing is always opt-in.
+    if local.WINDOWS:
+        if mode in HELPERS:
+            raise Error(f"Windows 不支持 {mode}。请使用 --proxy-mode env 或 auto。")
+        return Route("env", source, endpoint)
     if mode == "auto":
         if os.environ.get("PANREAD_PROXYCHAINS"):
             mode = "proxychains"

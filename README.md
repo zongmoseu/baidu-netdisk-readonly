@@ -1,6 +1,6 @@
 # Panread · 百度网盘 CLI
 
-**v0.2.0-alpha.3 预览版**　[只读稳定版 v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [English](README.en.md) · [安全说明](SECURITY.md) · [MIT](LICENSE)
+**原生 Windows 开发分支 · 基于 v0.2.0-alpha.3**　[只读稳定版 v0.1.0](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/tag/v0.1.0) · [English](README.en.md) · [安全说明](SECURITY.md) · [MIT](LICENSE)
 
 让你或有终端权限的 AI 从百度网盘找资料、看正文、下载文件。这一版可以接收别人发来的分享消息，也可以在你指定的目录里管理文件。所有查询和操作结果都支持 JSON。工具不内置模型。
 
@@ -11,29 +11,61 @@
 | 把分享文件下载到电脑 | `share download` | 先预览。执行时会先转存，网盘中会保留一份副本 |
 | 新建、复制、移动、改名、上传、删除 | `login --root '/测试区' --allow-write` | 需要重新授权、逐次预览。删除时还要单独确认 |
 
-> 分享流程已用公开样例在 macOS 上实测。本版分别通过 HTTP 和 SOCKS5 代理从已有副本下载，核对了大小、MD5 和 SHA-256。目录管理写入只做过离线测试。请先用可丢弃的数据试用。只需要读取资料时，可以继续用稳定版。
+> 原标签在 macOS 上使用公开样例，分别通过 HTTP 和 SOCKS5 代理从已有副本下载，核对了大小、MD5 和 SHA-256。目录管理写入只做过离线测试。请先用可丢弃的数据试用。只需要读取资料时，可以继续用稳定版。
 
-## 安装预览版
+## 从开发分支运行
 
-需要 macOS 或 Linux、Python 3.9 或以上版本。请优先使用仍受支持的 Python。Panread 自身只使用标准库。分享命令还需要百度官方 CLI。
+`feature/windows-native` 尚未发布。仓库的 `main` 仍是只读稳定版，`v0.2.0-alpha.3` 标签和原有下载包不含这里的 Windows 改动。版本号保留为 `0.2.0a3`，请用 `git branch --show-current` 和 `git rev-parse HEAD` 核对源码。
 
-**单文件版**　将 [panread.pyz](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.3/panread.pyz) 和 [SHA256SUMS](https://github.com/zongmoseu/baidu-netdisk-readonly/releases/download/v0.2.0-alpha.3/SHA256SUMS) 保存到同一个空目录，和已有的稳定版分开放。
+Panread 可在 Windows、macOS 和 Linux 上使用 Python 3.9 或更新版本运行，建议使用仍受支持的 Python。运行时只需标准库。只有分享功能需要另装官方 bdpan。
 
-```sh
-shasum -a 256 -c SHA256SUMS
-python3 panread.pyz --version
-python3 panread.pyz --help
+### Windows 原生运行
+
+在 PowerShell 中运行，无需 WSL、管理员权限或更改执行策略。
+
+```powershell
+git clone --single-branch --branch feature/windows-native https://github.com/zongmoseu/baidu-netdisk-readonly.git
+Set-Location baidu-netdisk-readonly
+py -3 -m panread --help
+py -3 scripts/build_zipapp.py
+py -3 .\dist\panread.pyz --version
 ```
 
-Linux 也可以用 `sha256sum -c SHA256SUMS`。预览版的 Python 版本号显示为 `0.2.0a3`。下文以单文件为例。
+如果没有 `py` 启动器，可以把 `py -3` 换成已安装的 `python`。下文的 `python3 panread.pyz` 在 PowerShell 中用 `py -3 .\dist\panread.pyz` 或 `py -3 -m panread` 替换。需要 `panread.exe` 时，可在项目根目录运行以下命令。
 
-**源码版**　检出预览标签，在项目根目录用 `python3 -m panread` 替代下文的 `python3 panread.pyz`。需要 `panread` 短命令时，可在虚拟环境中运行 `python3 -m pip install .`。
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\panread.exe --help
+```
+
+**分享功能**　需要独立登录的官方 `bdpan.exe` 3.9.0 或更新版本。[百度官方安装脚本](https://github.com/baidu-netdisk/bdpan-storage/blob/68cf5c7ba3246036ca350af96d4123de459c22b3/skills/baidu-drive/scripts/install.sh)列出了 [Windows x64 安装器](https://issuecdn.baidupcs.com/issue/netdisk/ai-bdpan/installer/3.8.4/bdpan-installer-windows-amd64.exe) 的 SHA-256。用 `Get-FileHash` 核对 `windows-amd64` 对应的值后再运行。该安装器版本为 3.8.4，本次测试用 `-version 3.9.0` 指定 CLI 版本。安装器可能更改用户 `PATH`。请本人核对并登录。以下路径需要换成本机实际路径。如果已将程序所在目录加入可信的 `PATH`，可省略第一行。
+
+```powershell
+$env:PANREAD_BDPAN = 'C:\工具 目录\bdpan.exe'
+py -3 -m panread share status --json
+New-Item -ItemType Directory -Path '.\下载 资料' -Force
+py -3 -m panread share list --json
+py -3 -m panread share download --pick '第一讲.pdf' --out '.\下载 资料' --json
+```
+
+- 上例到预览为止。确认账号、网盘副本位置和本机目录后，才在同一条下载命令后加 `--apply PLAN_ID`。已提交或中断时用 `py -3 -m panread share resume RESUME_ID --out '.\下载 资料' --json`。只允许一个进程恢复同一任务。已完成文件会复验，未完成的单个文件从头下载。
+- 可在本人终端按提示粘贴一行分享。重定向输出使用 UTF-8。PowerShell 传送含中文的管道输入时，建议用 PowerShell 7。Windows PowerShell 5.1 可在当前会话先设 `$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`，再用 `Get-Clipboard -Raw | py -3 -m panread share list --json`。不要把分享和提取码写进命令历史。
+- 网盘路径始终用 `/`，例如 `/资料库`、`数学/第一讲.pdf`。本机路径可用盘符、反斜杠、中文和空格。请选择普通本机 NTFS 目录。拒绝 UNC 路径、映射网络驱动器、设备路径、目录联接、符号链接、其他重解析点、备用数据流及 Windows 保留名称。遇到不兼容的名称时请缩小选择范围。不会为保存文件而擅自改名。
+- 已在 Windows 11 x64 用官方 `bdpan.exe` 3.9.0 实测版本、空配置登录状态和通过本机 HTTP、SOCKS5 代理发出的更新检查。下载、恢复与管理写入使用合成数据，尚未在 Windows 上用真实账号转存或写入。
+
+### macOS 和 Linux
 
 ```sh
-git clone --branch v0.2.0-alpha.3 --depth 1 https://github.com/zongmoseu/baidu-netdisk-readonly.git
+git clone --single-branch --branch feature/windows-native https://github.com/zongmoseu/baidu-netdisk-readonly.git
 cd baidu-netdisk-readonly
 python3 -m panread --help
+python3 scripts/build_zipapp.py
+cd dist
+python3 panread.pyz --version
 ```
+
+也可直接用 `python3 -m panread` 运行源码，或在虚拟环境中使用 `python3 -m pip install .`。下文以构建后的单文件为例。
 
 ## 收到分享链接，下载到电脑
 
@@ -64,7 +96,9 @@ python3 panread.pyz share status --check-network --json
 | `proxychains` | 通过外部 `proxychains4` 启动 bdpan，兼容忽略环境变量的连接。代理程序自身不会再次经由同一个代理转发 |
 | `graftcp` | 仅限 Linux，需显式启用。通过外部 `graftcp` 转发 bdpan 的 TCP 连接，适用于静态链接的程序 |
 
-**默认使用已有配置。** 依次检查命令行 `--proxy`、`PANREAD_PROXY`、环境中的 `HTTPS_PROXY`、`ALL_PROXY`、`SOCKS_PROXY`、`HTTP_PROXY`，最后读取 Python 可用的系统代理（包括 macOS）。支持小写变量。未配置时直连。程序不会扫描端口，不会修改系统代理。
+**默认使用已有配置。** 依次检查命令行 `--proxy`、`PANREAD_PROXY`、环境中的 `HTTPS_PROXY`、`ALL_PROXY`、`SOCKS_PROXY`、`HTTP_PROXY`，最后读取系统代理（包括 Windows 当前连接的手动代理和 macOS 系统设置）。支持小写变量。未配置时直连。程序不会扫描端口，不会修改系统代理。
+
+**Windows**　`auto` 和 `env` 都将选中的代理传给 `bdpan.exe` 子进程，不调用 `proxychains4` 或 `graftcp`。支持统一地址和 `http=…;https=…;socks=…` 格式，优先取 HTTPS 目标的代理。尊重系统免代理列表和 `NO_PROXY`。不执行 PAC 脚本或 WPAD 自动发现。仅配置 PAC 地址时，请指定可信的 `HTTPS_PROXY`，或给分享命令明确传入 `--proxy`。个人网盘读写独立使用环境或系统设置，支持 HTTP CONNECT 和免认证 SOCKS5，逐个主机判断例外。官方 CLI 的某些请求可能忽略环境变量，请以实际联网检查为准。
 
 **macOS**　如果 `env` 模式下网盘接口仍然断开，可通过 [Homebrew](https://formulae.brew.sh/formula/proxychains-ng) 安装 [proxychains-ng](https://github.com/rofl0r/proxychains-ng)，命令为 `brew install proxychains-ng`。自动模式会在可信的 `PATH` 中查找 `proxychains4`。
 
@@ -116,7 +150,7 @@ python3 panread.pyz share download --folder '讲义' --pick '第一讲.pdf' --ou
 
 - `verified` 表示已经核对目录结构、相对路径和文件字节数。每个文件会计算 SHA-256，拿到标准 MD5 时还会比对。下载结果不会覆盖已有文件，也不会自动打开文件或删除云端副本。
 - `submitted` 只表示已提交。`unverified` 表示结果尚未核实。收到 `resume_id` 后，用原来的 `--out` 检查并补齐文件。**不要重复转存。** 恢复时无需原链接，已完成的文件会重新校验。未完成的单个文件会从头下载。
-- 若进程在提交后被中断，可用原 `plan_id` 作为恢复编号。必须保留本机下载子目录和本机恢复记录。若登录环境改变或云端清单不一致，先到百度网盘检查。
+- 建立恢复记录后按 `Ctrl+C`，工具会尽可能显示 `resume_id` 并以 130 退出。若进程在提交后被强制结束，可用原 `plan_id` 作为恢复编号。必须保留本机下载子目录和本机恢复记录。若登录环境改变或云端清单不一致，先到百度网盘检查。
 
 ```sh
 python3 panread.pyz share resume RESUME_ID --out ./downloads --json
@@ -138,7 +172,7 @@ python3 panread.pyz status --json
 3. 将授权成功页的完整地址**仅粘贴到刚才的本机授权表单**。请勿发到聊天、命令行或 Issue。完成后关闭页面并清理剪贴板。
 4. 用 `status` 核对目录、截止时间和 `allow_write`。默认值是 `false`。
 
-目录和只读限制由 Panread 执行。百度签发的凭据可能具有更宽权限。凭据明文保存在 `~/.panread/session.json`，权限为 `600`。同一系统用户下的其他程序也可能读取。使用前请阅读[安全说明](SECURITY.md)。百度个人入口面向限时测试体验，可能变动或停用。正式接入请遵循[开放平台要求](https://pan.baidu.com/union)。
+目录和只读限制由 Panread 执行。百度签发的凭据可能具有更宽权限。凭据保存在 `~/.panread/session.json`。Windows 使用当前用户的 DPAPI 加密整个会话，并检查目录及文件的访问控制列表。macOS 和 Linux 以明文保存，文件权限为 `600`。同一系统用户下的其他程序也可能读取。使用前请阅读[安全说明](SECURITY.md)。百度个人入口面向限时测试体验，可能变动或停用。正式接入请遵循[开放平台要求](https://pan.baidu.com/union)。
 
 ### 查找和下载
 
@@ -154,7 +188,7 @@ python3 panread.pyz get '数学/例题.pdf' --out ./downloads --json
 
 - `ls` 列直接子项，`tree` 递归列出，`search` 按文件名搜索。关键词最多 30 个 UTF-8 字节。默认返回 100 条，`--limit 0` 取消输出条数限制。`truncated` 为真表示还有内容。`--docs` 仅按扩展名筛选。
 - `read` 在内存中预览不超过 20 MiB 的 UTF-8 TXT、Markdown、DOCX 正文和 PPTX 幻灯片文字。默认 12,000 字符，按 `next_offset` 用 `--offset` 继续。每次会重新下载。文字预览会丢失部分布局、公式和图片，不做 OCR。
-- `get` 下载一份原件，拒绝覆盖同名文件。校验字节数和可用的标准 MD5，输出 SHA-256。可另传 `--expect-sha256` 与独立来源的摘要核对。保存需要支持硬链接的本地文件系统。
+- `get` 下载一份原件，拒绝覆盖同名文件。校验字节数和可用的标准 MD5，输出 SHA-256。可另传 `--expect-sha256` 与独立来源的摘要核对。Windows 在同一磁盘上用不覆盖目标的重命名保存。macOS 和 Linux 需要本地文件系统支持硬链接。
 
 ## 管理自己的网盘
 
@@ -198,7 +232,9 @@ python3 -m unittest discover -s tests -v
 python3 scripts/build_zipapp.py
 ```
 
-默认跳过五项依赖外部工具的测试。将 `PANREAD_TEST_PROXYCHAINS` 设为可信 `proxychains4` 的绝对路径，可启用三项代理测试。仅有回环网卡的隔离 Linux 环境中，也可将 `PANREAD_TEST_GRAFTCP` 设为可信 `graftcp` 的绝对路径，另启用两项测试。测试代理只监听本机，不连接外部目的地。
+Windows 使用 `py -3 -m unittest discover -s tests -v`。将 `PANREAD_TEST_BDPAN` 设为已核验的 `bdpan.exe` 绝对路径，可额外测试长路径启动和隔离的空配置。测试会跳过当前系统不支持的功能。
+
+macOS 和 Linux 默认跳过五项依赖外部工具的测试。将 `PANREAD_TEST_PROXYCHAINS` 设为可信 `proxychains4` 的绝对路径，可启用三项代理测试。仅有回环网卡的隔离 Linux 环境中，也可将 `PANREAD_TEST_GRAFTCP` 设为可信 `graftcp` 的绝对路径，另启用两项测试。测试代理只监听本机，不连接外部目的地。
 
 构建只打包指定源文件和许可证，输出 `dist/panread.pyz`、`dist/SHA256SUMS`。测试使用合成文件、临时主目录、模拟进程和本机回环地址，无需网盘账号。请勿提交真实文件、凭据、分享地址或网盘清单。
 

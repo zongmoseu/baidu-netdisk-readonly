@@ -1,18 +1,18 @@
 """Local authorization for a single user. Credentials never go in argv or logs."""
 
+import base64
 import html
 import json
-import os
 import re
 import secrets
-import stat
-import tempfile
+import socket
 import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib import parse
 
+from . import local
 from .client import Client
 from .core import Error, Session, scope
 
@@ -23,35 +23,32 @@ WINDOW_SECONDS = 10 * 60
 
 
 def session_file():
-    if os.name != "posix":
-        raise Error("凭据存储需要 POSIX 权限，请在 macOS 或 Linux 上运行。")
     folder = Path.home() / ".panread"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    meta = folder.lstat()
-    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
-        raise Error("~/.panread 必须是本人独占的普通目录，权限应为 700。")
+    local.private_dir(folder, exist_ok=True)
     return folder / "session.json"
+
+
+def encode_session(data):
+    payload = json.dumps(data).encode()
+    if local.WINDOWS:
+        from ._win32 import dpapi
+
+        protected = base64.b64encode(dpapi(payload)).decode("ascii")
+        return json.dumps({"dpapi_v1": protected}).encode()
+    return payload
 
 
 def load_session():
     path = session_file()
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        raise Error("尚未连接。请由账号持有人在本机运行 login。") from None
-    except OSError:
-        raise Error("无法安全访问本机授权文件。") from None
-    try:
-        meta = os.fstat(fd)
-        if (
-            not stat.S_ISREG(meta.st_mode)
-            or meta.st_uid != os.getuid()
-            or meta.st_mode & 0o077
-            or meta.st_nlink != 1
-            or meta.st_size > 16384
-        ):
-            raise Error("本机授权文件应为本人独占的普通文件，权限应为 600。")
-        value = json.loads(os.read(fd, 16385))
+        value = json.loads(local.private_read(path, 16384))
+        if local.WINDOWS:
+            from ._win32 import dpapi
+
+            # No plaintext fallback. Protect the root, lifetime and write grant together.
+            value = json.loads(
+                dpapi(base64.b64decode(value["dpapi_v1"], validate=True), decrypt=True)
+            )
         session = Session(
             scope(value["root"]),
             value["token"],
@@ -60,10 +57,12 @@ def load_session():
         )
         if not TOKEN.fullmatch(session.token):
             raise ValueError
+    except FileNotFoundError:
+        raise Error("尚未连接。请由账号持有人在本机运行 login。") from None
+    except OSError:
+        raise Error("无法安全访问本机授权文件。") from None
     except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
         raise Error("本机授权格式不正确，请先 logout 再登录。") from None
-    finally:
-        os.close(fd)
     if session.expires <= time.time() + 30:
         raise Error("本机授权已过期，请运行 logout 后重新登录。")
     return session
@@ -77,22 +76,21 @@ def save_new(session):
         "expires": session.expires,
         "allow_write": session.allow_write,
     }
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent) as tmp:
-        os.fchmod(tmp.fileno(), 0o600)
-        json.dump(data, tmp)
-        tmp.flush()
-        os.fsync(tmp.fileno())
-        try:
-            os.link(tmp.name, path)
-        except FileExistsError:
-            raise Error("已有授权文件。换账号或目录前，请先运行 logout。") from None
+    try:
+        local.write_new(path, encode_session(data))
+    except FileExistsError:
+        raise Error("已有授权文件。换账号或目录前，请先运行 logout。") from None
 
 
 def logout():
     path = session_file()
-    if path.is_symlink():
-        raise Error("本机授权文件是符号链接，未操作。")
-    path.unlink(missing_ok=True)
+    try:
+        with local.regular_file(path, private=True, exclusive=True) as stream:
+            local.discard(stream, path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise Error("本机授权文件正被使用或无法安全删除，未操作。") from None
 
 
 def parse_result(value, root, hours):
@@ -119,6 +117,11 @@ def parse_result(value, root, hours):
 
 def page(root, hours, nonce, notice="", done=False, *, allow_write=False):
     mode = "管理模式" if allow_write else "只读模式"
+    storage = (
+        "使用当前 Windows 用户的 DPAPI 加密后写入 ~/.panread/session.json"
+        if local.WINDOWS
+        else "以明文写入 ~/.panread/session.json（权限 600）"
+    )
     consent = (
         '<p><label><input type="checkbox" name="allow_write" value="yes" required>'
         "允许在这个目录新增、上传、复制、移动、重命名和删除。每次操作均需预览，删除另行确认。</label></p>"
@@ -144,7 +147,7 @@ def page(root, hours, nonce, notice="", done=False, *, allow_write=False):
     {consent}
     <button type="submit">核对目录并连接</button>
     </form>
-    <small>本机将验证目录并把授权凭据以明文写入 ~/.panread/session.json，
+    <small>本机将验证目录并把授权凭据{storage}，
     仅限当前系统用户读取。请勿让浏览器保存表单。授权由百度提供，个人体验入口可能变更。</small>"""
     )
     return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
@@ -164,6 +167,13 @@ def page(root, hours, nonce, notice="", done=False, *, allow_write=False):
 
 
 class LocalServer(HTTPServer):
+    allow_reuse_address = not local.WINDOWS
+
+    def server_bind(self):
+        if local.WINDOWS:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
     def handle_error(self, request, client_address):
         # A broken connection must not log request details.
         pass
@@ -172,6 +182,19 @@ class LocalServer(HTTPServer):
         connection, address = super().get_request()
         connection.settimeout(5)
         return connection, address
+
+    @staticmethod
+    def discard_form(handler):
+        # Winsock may reset a connection closed with unread POST data, losing the
+        # 403 response. Discard a bounded body without ever parsing or logging it.
+        if local.WINDOWS:
+            try:
+                length = int(handler.headers.get("Content-Length", "0"))
+                if 0 < length <= 24000:
+                    handler.connection.settimeout(0.25)
+                    handler.rfile.read(length)
+            except (ValueError, OSError):
+                pass
 
 
 def make_server(root, hours, port=0, *, allow_write=False):
@@ -215,7 +238,11 @@ def make_server(root, hours, port=0, *, allow_write=False):
                 or not self.correct_host()
                 or self.headers.get_all("Origin") != [self.server.origin]
                 or self.headers.get_content_type() != "application/x-www-form-urlencoded"
+                or len(self.headers.get_all("Content-Length", [])) != 1
+                or "Transfer-Encoding" in self.headers
+                or self.server.finished
             ):
+                self.server.discard_form(self)
                 return self.reply(403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -250,7 +277,7 @@ def make_server(root, hours, port=0, *, allow_write=False):
 
 
 def login(root, hours=8, port=0, *, allow_write=False):
-    if session_file().exists():
+    if local.native(session_file()).exists():
         raise Error("本机已有授权记录，请先运行 status 或 logout。")
     with make_server(root, hours, port, allow_write=allow_write) as server:
         print(f"请在本机浏览器打开 {server.origin}/ （10 分钟内有效）", flush=True)

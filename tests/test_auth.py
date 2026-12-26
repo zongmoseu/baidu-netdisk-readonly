@@ -2,7 +2,6 @@
 
 import http.client
 import io
-import os
 import re
 import tempfile
 import threading
@@ -12,6 +11,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
+
+from fs_fixtures import assert_private, file_link, make_public
 
 from panread import approval, auth
 from panread.core import Error, Session
@@ -59,8 +60,8 @@ class SessionTests(TemporaryHome):
         value = auth.parse_result(CALLBACK, ROOT, 2)
         auth.save_new(value)
         f = auth.session_file()
-        self.assertEqual(f.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(f.parent.stat().st_mode & 0o777, 0o700)
+        assert_private(self, f)
+        assert_private(self, f.parent)
         with self.assertRaises(Error):
             auth.save_new(Session(ROOT, "unused"))
         self.assertEqual(auth.load_session(), value)
@@ -72,20 +73,23 @@ class SessionTests(TemporaryHome):
         auth.save_new(Session(ROOT, FAKE, 1))
         with self.assertRaisesRegex(Error, "过期"):
             auth.load_session()
-        os.chmod(auth.session_file(), 0o644)
-        with self.assertRaisesRegex(Error, "600"):
+        make_public(auth.session_file())
+        with self.assertRaisesRegex(Error, "600|ACL"):
             auth.load_session()
 
     def test_ignore_symlink_and_untrusted_directory(self):
         f = auth.session_file()
-        f.symlink_to(f.parent / "other")
+        other = f.parent / "other"
+        other.write_bytes(b"test")
+        file_link(f, other)
         with self.assertRaises(Error):
             auth.load_session()
         with self.assertRaises(Error):
             auth.logout()
         f.unlink()
-        f.parent.chmod(0o755)
-        with self.assertRaisesRegex(Error, "700"):
+        self.assertEqual(other.read_bytes(), b"test")
+        make_public(f.parent)
+        with self.assertRaisesRegex(Error, "700|ACL"):
             auth.session_file()
 
     def test_unchanged_login_is_not_implicit_reauth(self):

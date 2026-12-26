@@ -3,14 +3,13 @@
 import hashlib
 import json
 import secrets
-import ssl
 import time
 from contextlib import closing
 from http.client import HTTPException
 from urllib import error, parse, request
 
 from .core import Error, within
-from .transport import NoRedirect, check_error
+from .transport import check_error, https_opener
 
 MANAGEMENT = "https://pan.baidu.com/rest/2.0/xpan/file"
 SLICES = "https://d.pcs.baidu.com/rest/2.0/pcs/superfile2"
@@ -32,9 +31,7 @@ class Writer:
         if not session.allow_write:
             raise Error("当前是只读登录。管理模式需由本人在登录时单独开启。")
         self.session = session
-        self._opener = request.build_opener(
-            NoRedirect(), request.HTTPSHandler(context=ssl.create_default_context())
-        )
+        self._opener = https_opener()
 
     def _post(self, method, query, body, content_type="application/x-www-form-urlencoded"):
         if method not in {"filemanager", "create", "precreate", "upload"}:

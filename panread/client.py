@@ -6,11 +6,11 @@ import json
 import os
 import re
 import shutil
-import tempfile
 import time
 from contextlib import closing
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
+from . import local
 from .core import Entry, Error, printable, relative, scope
 from .transport import Transport
 
@@ -194,28 +194,24 @@ class Client:
         relative(path)
         if expected is not None:
             sha256_arg(expected)
-        folder = Path(output_dir).expanduser()
-        if not printable(str(folder)) or folder.is_symlink():
-            raise Error("请选择本地普通目录。")
+        folder = local.local_path(output_dir)
         item = self.lookup(path)
+        local.check_name(item.filename)
         target = folder / item.filename
-        if target.is_symlink() or target.exists():
-            raise Error("本地同名文件已存在，未覆盖。")
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if shutil.disk_usage(folder).free < item.size + 64 * 1024**2:
-            raise Error("本地可用空间不足。")
-        with tempfile.TemporaryDirectory(dir=folder, prefix=".panread-") as temp:
-            partial = Path(temp) / "data"
-            with partial.open("xb") as out:
-                os.fchmod(out.fileno(), 0o600)
-                result = self._copy(item, out, expected)
-                out.flush()
-                os.fsync(out.fileno())
-            try:
-                # link fails atomically if another process won the race.
-                os.link(partial, target)
-            except FileExistsError:
-                raise Error("同名目标已出现，未覆盖。") from None
-            except OSError:
-                raise Error("无法安全保存文件，请改用支持硬链接的本地磁盘。") from None
+        local.outside_config(local.canonical(folder))
+        with local.guard_directory(folder, parents=True, writable=True):
+            if os.path.lexists(local.native(target)):
+                raise Error("本地同名文件已存在，未覆盖。")
+            if shutil.disk_usage(local.native(folder)).free < item.size + 64 * 1024**2:
+                raise Error("本地可用空间不足。")
+            with local.private_temp(folder) as temp:
+                partial = temp / "data"
+                with local.new_file(partial) as out:
+                    result = self._copy(item, out, expected)
+                try:
+                    local.publish(partial, target)
+                except FileExistsError:
+                    raise Error("同名目标已出现，未覆盖。") from None
+                except OSError:
+                    raise Error("无法安全保存文件，请检查本机磁盘、权限和文件占用。") from None
         return {"path": path, "file": str(target), **result}

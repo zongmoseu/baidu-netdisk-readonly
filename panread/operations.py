@@ -7,11 +7,11 @@ import stat
 import time
 from contextlib import ExitStack
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
-from . import approval
-from .auth import load_session, session_file
-from .core import Error, normalized, printable, relative, within
+from . import approval, local
+from .auth import load_session
+from .core import Error, normalized, relative, within
 from .write_api import CHUNK, Writer, block_digest
 
 ACTIONS = ("mkdir", "cp", "mv", "rename", "upload", "rm")
@@ -79,22 +79,20 @@ def snapshot(handle):
 
 
 def local_file(path, stack):
-    f = Path(path).expanduser()
-    if f.is_symlink() or not printable(str(f)):
-        raise Error("上传源必须是本机普通文件。")
-    f = f.resolve(strict=True)
-    config = os.environ.get("BDPAN_CONFIG_DIR")
-    protected = [session_file().parent, Path.home() / ".bdpan"]
-    if config:
-        protected.append(Path(config).expanduser().resolve())
-    if any(folder in f.parents for folder in protected):
-        raise Error("禁止上传本机授权和预览记录。")
-    fd = os.open(f, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    meta = os.fstat(fd)
-    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
-        os.close(fd)
-        raise Error("上传源必须是本机普通文件。")
-    handle = stack.enter_context(os.fdopen(fd, "rb"))
+    f = local.local_path(path)
+    try:
+        if local.WINDOWS:
+            stack.enter_context(local.guard_directory(f.parent))
+        meta = local.native(f).lstat()
+        if not stat.S_ISREG(meta.st_mode) or (
+            local.WINDOWS and meta.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise Error("上传源必须是本机普通文件。")
+        f = local.canonical(f, strict=True)
+        local.outside_config(f)
+        handle = stack.enter_context(local.regular_file(f))
+    except OSError:
+        raise Error("上传源必须是可安全读取的本机普通文件。") from None
     before = snapshot(handle)
     total = hashlib.sha256()
     checksum = hashlib.md5(usedforsecurity=False)
@@ -248,7 +246,7 @@ def run(client, action, source=None, target=None, *, apply=None, recursive=False
             try:
                 approval.delete_prompt(job.view)
             except (Error, KeyboardInterrupt):
-                approval.ticket_path(apply).unlink(missing_ok=True)
+                local.native(approval.ticket_path(apply)).unlink(missing_ok=True)
                 raise
             # The directory may have changed while a human reviewed the request.
             job = plan(client, action, source, target, recursive, stack)

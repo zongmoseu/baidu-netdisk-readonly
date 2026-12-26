@@ -12,7 +12,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from panread import approval, bdpan, share
+from fs_fixtures import assert_private, directory_link
+
+from panread import approval, bdpan, local, share
 from panread.__main__ import main
 from panread.core import Error
 from panread.write_api import block_digest
@@ -312,7 +314,7 @@ class ShareCommands(unittest.TestCase):
         self.assertEqual(result["resume_id"], code)
         self.assertEqual(self.fake.downloads, [])
         state = self.home / ".panread" / ("share-" + code) / "state"
-        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+        assert_private(self, state)
         for value in (LINK, "a1B2", "notes.txt", "test-account"):
             self.assertNotIn(value, state.read_text())
         self.fake.extra = True
@@ -337,19 +339,88 @@ class ShareCommands(unittest.TestCase):
         self.assertEqual(len(self.fake.transfers), 1)
         self.assertEqual(self.fake.downloads.count(self.fake.stage + "/folder/b.txt"), 1)
 
+    def test_ctrl_c_reports_recovery_id_without_resubmitting(self):
+        args = ["download", "--pick", "notes.txt"]
+        code = self.execute(*args)["plan_id"]
+        with patch.object(bdpan.Bdpan, "download", side_effect=KeyboardInterrupt):
+            interrupted = self.execute(*args, "--apply", code, status=130)
+            resumed = self.execute("resume", code, status=130)
+        for result in (interrupted, resumed):
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["status"], "unverified")
+            self.assertEqual(result["resume_id"], code)
+        self.assertEqual(self.execute("resume", code)["status"], "verified")
+        self.assertEqual(len(self.fake.transfers), 1)
+
     def test_download_refuses_existing_foreign_file_and_symlink(self):
         self.fake.submitted = True
         code = self.execute("download", "--all")["plan_id"]
         root = Path(self.execute("download", "--all", "--apply", code)["local_dir"])
-        (root / "folder").symlink_to(self.home)
+        directory_link(root / "folder", self.home)
         self.execute("resume", code, status=1)
         self.assertFalse((self.home / "b.txt").exists())
-        (root / "folder").unlink()
+        if os.name == "nt":
+            (root / "folder").rmdir()
+        else:
+            (root / "folder").unlink()
         (root / "folder").mkdir()
         (root / "folder/b.txt").write_bytes(b"foreign")
         self.execute("resume", code, status=1)
         self.assertEqual((root / "folder/b.txt").read_bytes(), b"foreign")
         self.assertEqual(self.fake.downloads, [])
+
+    def test_resume_rejects_replaced_directory_and_changed_account(self):
+        self.fake.submitted = True
+        code = self.execute("download", "--all")["plan_id"]
+        root = Path(self.execute("download", "--all", "--apply", code)["local_dir"])
+        self.fake.account = "another"
+        self.execute("resume", code, status=1)
+        self.fake.account = "test-account"
+        root.rename(self.home / "old")
+        local.private_dir(root)
+        self.execute("resume", code, status=1)
+        self.assertEqual(self.fake.downloads, [])
+        self.assertEqual(len(self.fake.transfers), 1)
+
+    def test_interrupted_publication_reuses_checksum_without_retransfer(self):
+        plan = self.execute("download", "--pick", "notes.txt")
+        code = plan["plan_id"]
+        publish = local.publish
+
+        def interrupted(source, target, **kwargs):
+            if Path(target).name == "notes.txt":
+                raise PermissionError
+            publish(source, target, **kwargs)
+
+        with patch.object(local, "publish", side_effect=interrupted):
+            result = self.execute("download", "--pick", "notes.txt", "--apply", code, status=1)
+        self.assertEqual(result["resume_id"], code)
+        self.assertEqual(result["status"], "unverified")
+        self.assertFalse(list(Path(result["local_dir"]).iterdir()))
+        self.assertEqual(self.execute("resume", code)["status"], "verified")
+        self.assertEqual(len(self.fake.transfers), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows filename restrictions")
+    def test_bad_nested_windows_name_blocks_preview_before_transfer(self):
+        for bad in ("CON.txt", "x:stream", "abc.", "C:relative", "Lpt².zip"):
+            self.fake.files = {"folder": None, "folder/" + bad: b"demo"}
+            self.fake.ids = {"folder": "1", "folder/" + bad: "2"}
+            with self.subTest(bad=bad):
+                self.execute("download", "--pick", "folder", status=1)
+        self.assertEqual(self.fake.transfers, [])
+        self.assertFalse(list(self.out.iterdir()))
+
+    def test_share_refuses_old_cli_or_uncertain_login_before_browsing(self):
+        for responses in (
+            [{"version": "3.8.4"}],
+            [{"version": "3.9.0"}, {"authenticated": True, "uid": "unknown"}],
+            [{"version": "3.9.0"}, {"authenticated": True, "has_valid_token": "false"}],
+        ):
+            with patch.object(bdpan.Bdpan, "_run", side_effect=responses) as run:
+                result = self.execute("download", "--all", status=1)
+                self.assertIn("bdpan", result["error"])
+                self.assertEqual(run.call_count, len(responses))
+        self.assertEqual(self.fake.transfers, [])
 
     def test_handled_authentication_failure(self):
         self.fake.account = None
@@ -381,7 +452,7 @@ class ShareCommands(unittest.TestCase):
 
     def test_unsafe_or_inadequate_output_rejected_before_transfer(self):
         indirect = self.home / "alias"
-        indirect.symlink_to(self.out)
+        directory_link(indirect, self.out)
         for folder in [indirect, self.home / ".panread", self.out / "missing"]:
             self.execute("download", "--all", status=1, out=folder)
         with patch("panread.share.shutil.disk_usage") as disk:
