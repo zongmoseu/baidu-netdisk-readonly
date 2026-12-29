@@ -117,7 +117,7 @@ python3 panread.pyz share status --check-network --json
 
 **macOS**　如果 `env` 模式下网盘接口仍然断开，可通过 [Homebrew](https://formulae.brew.sh/formula/proxychains-ng) 安装 [proxychains-ng](https://github.com/rofl0r/proxychains-ng)，命令为 `brew install proxychains-ng`。自动模式会在可信的 `PATH` 中查找 `proxychains4`。
 
-**Linux**　自动模式默认使用 `env`。百度官方 bdpan 3.9.0 的 Linux ARM64、x86-64 包均为静态链接，常规 `proxychains4` 无法替它们转发忽略环境变量的连接。如果联网检查失败，可从 [graftcp 官方发布页](https://github.com/hmgle/graftcp/releases) 获取适配系统的程序，核对校验和后使用 `--proxy-mode graftcp`。实测版本为 v0.12.0。该工具会跟踪它启动的子进程，需明确选择。若系统限制跟踪，请保留安全设置。
+**Linux**　自动模式默认使用 `env`。百度官方 bdpan 3.9.0 的 Linux ARM64、x86-64 包均为静态链接，常规 `proxychains4` 无法替它们转发忽略环境变量的连接。如果联网检查失败，可从 [graftcp 官方发布页](https://github.com/hmgle/graftcp/releases) 获取适配系统的程序，核对校验和后使用 `--proxy-mode graftcp`。实测版本为 v0.12.0。该工具会跟踪它启动的子进程，需明确选择。若系统限制跟踪，请保留安全设置。注意：在 Linux x86-64 上实测，即使 `share status --check-network` 和 `share list` 在 `env` 模式下通过，官方 `bdpan 3.9.0` 的 `ls`（`scene: mkdir check`）仍可能忽略 `HTTPS_PROXY` 并尝试直连 DNS；若使用带认证的 HTTP 代理，`graftcp` 模式也会按限制拒绝。
 
 ```sh
 # 只使用代理环境变量
